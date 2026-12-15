@@ -2,7 +2,14 @@ import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import Spinner from '../../components/Spinner'
 import FluxogramaView from '../../components/comissionamento/FluxogramaView'
-import { fetchFluxograma, fetchNosPorFluxo, fetchStatusTipos } from '../../lib/comissionamentoData'
+import {
+  fetchConexoesPorFluxo,
+  fetchFluxograma,
+  fetchNosPorFluxo,
+  fetchRotulosPorFluxo,
+  fetchStatusTipos,
+  fetchZonasPorFluxo,
+} from '../../lib/comissionamentoData'
 import { tituloSetor } from '../../lib/comissionamentoConfig'
 
 // Visualização de um fluxograma (/comissionamento/fluxo/:fluxoId) —
@@ -14,6 +21,9 @@ export default function ComissionamentoFluxo() {
   const [fluxo, setFluxo] = useState(null)
   const [nos, setNos] = useState([])
   const [statusTipos, setStatusTipos] = useState(new Map())
+  const [rotulos, setRotulos] = useState([])
+  const [zonas, setZonas] = useState([])
+  const [conexoes, setConexoes] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
 
@@ -22,12 +32,22 @@ export default function ComissionamentoFluxo() {
     setLoading(true)
     setError(null)
 
-    Promise.all([fetchFluxograma(fluxoId), fetchNosPorFluxo(fluxoId), fetchStatusTipos()])
-      .then(([dadosFluxo, dadosNos, dadosStatusTipos]) => {
+    Promise.all([
+      fetchFluxograma(fluxoId),
+      fetchNosPorFluxo(fluxoId),
+      fetchStatusTipos(),
+      fetchRotulosPorFluxo(fluxoId),
+      fetchZonasPorFluxo(fluxoId),
+      fetchConexoesPorFluxo(fluxoId),
+    ])
+      .then(([dadosFluxo, dadosNos, dadosStatusTipos, dadosRotulos, dadosZonas, dadosConexoes]) => {
         if (!ativo) return
         setFluxo(dadosFluxo)
         setNos(dadosNos)
         setStatusTipos(dadosStatusTipos)
+        setRotulos(dadosRotulos)
+        setZonas(dadosZonas)
+        setConexoes(dadosConexoes)
       })
       .catch((err) => {
         if (ativo) setError(err.message)
@@ -65,7 +85,14 @@ export default function ComissionamentoFluxo() {
             </p>
 
             <div className="overflow-x-auto">
-              <FluxogramaView fluxo={fluxo} nos={nos} statusTipos={statusTipos} />
+              <FluxogramaView
+                fluxo={fluxo}
+                nos={nos}
+                statusTipos={statusTipos}
+                rotulos={rotulos}
+                zonas={zonas}
+                conexoes={conexoes}
+              />
             </div>
 
             {fluxo.observacao && (

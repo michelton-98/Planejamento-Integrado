@@ -64,6 +64,39 @@ export async function fetchStatusTipos() {
   return porTipo
 }
 
+/** Rótulos de texto livre desenhados sobre o canvas (ver migration 0028). */
+export async function fetchRotulosPorFluxo(fluxoId) {
+  const { data, error } = await supabase
+    .from('comiss_fluxo_rotulos')
+    .select('*')
+    .eq('fluxo_id', fluxoId)
+    .order('ordem', { ascending: true })
+  if (error) throw error
+  return data ?? []
+}
+
+/** Faixas de fundo alternadas do canvas (ver migration 0028). */
+export async function fetchZonasPorFluxo(fluxoId) {
+  const { data, error } = await supabase
+    .from('comiss_fluxo_zonas')
+    .select('*')
+    .eq('fluxo_id', fluxoId)
+    .order('ordem', { ascending: true })
+  if (error) throw error
+  return data ?? []
+}
+
+/** Setas/linhas de conexão entre os blocos do fluxograma (ver migration 0028). */
+export async function fetchConexoesPorFluxo(fluxoId) {
+  const { data, error } = await supabase
+    .from('comiss_fluxo_conexoes')
+    .select('*')
+    .eq('fluxo_id', fluxoId)
+    .order('ordem', { ascending: true })
+  if (error) throw error
+  return data ?? []
+}
+
 /** Conta marcos por setor (usado no resumo do card do Painel). */
 export async function contarMarcosPorSetor(setor) {
   const { count, error } = await supabase

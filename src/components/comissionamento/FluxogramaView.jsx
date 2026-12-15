@@ -124,6 +124,106 @@ function NoInformativo({ no, statusTipos }) {
   )
 }
 
+// Faixas de fundo alternadas (ver migration 0028, campo `zones` da fonte
+// original) — só decorativas, atrás de tudo o mais.
+function ZonasFundo({ zonas, largura }) {
+  return (
+    <>
+      {zonas
+        .filter((zona) => zona.alternada)
+        .map((zona) => (
+          <div
+            key={zona.id}
+            className="absolute bg-gray-100 dark:bg-slate-700/30"
+            style={{ left: 0, top: zona.y0, width: largura, height: zona.y1 - zona.y0 }}
+          />
+        ))}
+    </>
+  )
+}
+
+// Estilo de desenho de uma conexão — replica os 3 estilos fixos da fonte
+// original (ver função flowPane/F.paths no arquivo de referência): sem
+// `estilo` = linha escura padrão; 'ele' = tracejado laranja (ligação
+// elétrica); 'sig' = tracejado roxo fino (sinal/instrumentação); uma cor
+// hexadecimal própria = linha sólida colorida (usada nos fluxos da
+// Fábrica de Óleo, por caminho de produto).
+function estiloDaConexao(estilo) {
+  if (estilo === 'ele') return { cor: '#e07b00', tracejado: '8 4', espessura: 2.2 }
+  if (estilo === 'sig') return { cor: '#7a5cc7', tracejado: '6 4', espessura: 1.6 }
+  if (estilo && estilo.startsWith('#')) return { cor: estilo, tracejado: null, espessura: 2.8 }
+  return { cor: '#22303f', tracejado: null, espessura: 2 }
+}
+
+// Camada única (setas de conexão + rótulos de texto) sobre todo o canvas,
+// atrás das caixas dos nós — mesma ordem de desenho do original (lá,
+// ambos são elementos dentro do mesmo <svg>, pintados antes dos nós).
+function ConexoesERotulos({ conexoes, rotulos, largura, altura }) {
+  const coresComSeta = [...new Set(conexoes.filter((c) => c.com_seta && c.estilo?.startsWith('#')).map((c) => c.estilo))]
+
+  return (
+    <svg
+      className="pointer-events-none absolute left-0 top-0"
+      width={largura}
+      height={altura}
+      viewBox={`0 0 ${largura} ${altura}`}
+    >
+      <defs>
+        <marker id="seta-padrao" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0,0L10,5L0,10z" fill="#22303f" />
+        </marker>
+        <marker id="seta-ele" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0,0L10,5L0,10z" fill="#e07b00" />
+        </marker>
+        {coresComSeta.map((cor) => (
+          <marker
+            key={cor}
+            id={`seta-${cor.slice(1)}`}
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="6"
+            markerHeight="6"
+            orient="auto"
+          >
+            <path d="M0,0L10,5L0,10z" fill={cor} />
+          </marker>
+        ))}
+      </defs>
+
+      {conexoes.map((conexao) => {
+        const { cor, tracejado, espessura } = estiloDaConexao(conexao.estilo)
+        const marcador = !conexao.com_seta
+          ? undefined
+          : conexao.estilo === 'ele'
+            ? 'url(#seta-ele)'
+            : conexao.estilo?.startsWith('#')
+              ? `url(#seta-${conexao.estilo.slice(1)})`
+              : conexao.estilo === 'sig'
+                ? undefined
+                : 'url(#seta-padrao)'
+        return (
+          <path
+            key={conexao.id}
+            d={conexao.caminho_svg}
+            fill="none"
+            stroke={cor}
+            strokeWidth={espessura}
+            strokeDasharray={tracejado ?? undefined}
+            markerEnd={marcador}
+          />
+        )
+      })}
+
+      {rotulos.map((rotulo) => (
+        <text key={rotulo.id} x={rotulo.x} y={rotulo.y} fontSize={rotulo.tamanho_fonte ?? 14} fontWeight={800} fill={rotulo.cor ?? '#10263f'}>
+          {rotulo.texto}
+        </text>
+      ))}
+    </svg>
+  )
+}
+
 function Legenda({ tiposUsados, statusTipos }) {
   if (tiposUsados.length === 0) return null
   return (
@@ -148,7 +248,7 @@ function Legenda({ tiposUsados, statusTipos }) {
 // do tipo de cada nó. Zoom horizontal automático pra caber na largura
 // disponível (o canvas original é bem mais largo que a tela), mantendo a
 // posição relativa fiel; rolagem vertical normal da página.
-export default function FluxogramaView({ fluxo, nos, statusTipos }) {
+export default function FluxogramaView({ fluxo, nos, statusTipos, rotulos = [], zonas = [], conexoes = [] }) {
   const containerRef = useRef(null)
   const [escala, setEscala] = useState(1)
 
@@ -180,6 +280,9 @@ export default function FluxogramaView({ fluxo, nos, statusTipos }) {
             transformOrigin: 'top left',
           }}
         >
+          <ZonasFundo zonas={zonas} largura={fluxo.largura} />
+          <ConexoesERotulos conexoes={conexoes} rotulos={rotulos} largura={fluxo.largura} altura={fluxo.altura} />
+
           {nos.map((no) => {
             if (no.tipo === 'terminal') return <NoTerminal key={no.id} no={no} />
             if (no.tipo === 'informativo') return <NoInformativo key={no.id} no={no} statusTipos={statusTipos} />
