@@ -27,6 +27,12 @@ FORTYS-CR-CT-29489-REV13.xml
 Memorial de Calculo Destilaria RON Carbono QUALISOLDA RV9.xlsx
 Memorial de Calculo RON INOX_EQUIPAMENTOS QUALISOLDA RV12.xlsx
 
+# Arquivo de referência da ferramenta standalone de Comissionamento (ROO) —
+# usado só pra extrair os dados reais (marcos + fluxogramas) na carga
+# inicial do módulo "Comissionamento"; dado real de obra, não entra no
+# repositório.
+tmp-referencia/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

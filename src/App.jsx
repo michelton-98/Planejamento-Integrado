@@ -14,10 +14,15 @@ import Cadastro from './pages/Cadastro'
 import AguardandoAprovacao from './pages/AguardandoAprovacao'
 import Input from './pages/Input'
 import Validacoes from './pages/Validacoes'
-import AvancoIntegrado from './pages/AvancoIntegrado'
-import DestilariaFase1 from './pages/avanco/DestilariaFase1'
-import DestilariaFase2 from './pages/avanco/DestilariaFase2'
+// Avanço Integrado removido da navegação (ver src/lib/ferramentas.jsx) —
+// rotas comentadas logo abaixo; componentes/dados continuam intactos.
+// import AvancoIntegrado from './pages/AvancoIntegrado'
+// import DestilariaFase1 from './pages/avanco/DestilariaFase1'
+// import DestilariaFase2 from './pages/avanco/DestilariaFase2'
 import Histograma from './pages/Histograma'
+import Comissionamento from './pages/Comissionamento'
+import ComissionamentoSetor from './pages/comissionamento/ComissionamentoSetor'
+import ComissionamentoFluxo from './pages/comissionamento/ComissionamentoFluxo'
 import AdminUsuarios from './pages/admin/AdminUsuarios'
 
 // Chrome padrão do app (cabeçalho + fundo) — usado nas telas internas. As
@@ -122,7 +127,10 @@ function App() {
                 </AppLayout>
               }
             />
-            <Route
+            {/* Rotas do Avanço Integrado removidas da navegação (ver
+                src/lib/ferramentas.jsx) — descomentar aqui e lá, junto com
+                os imports acima, pra reverter. */}
+            {/* <Route
               path="/avanco-integrado"
               element={
                 <AppLayout>
@@ -148,6 +156,36 @@ function App() {
                 <AppLayout>
                   <ProtectedRoute ferramenta="avanco_integrado">
                     <DestilariaFase2 />
+                  </ProtectedRoute>
+                </AppLayout>
+              }
+            /> */}
+            <Route
+              path="/comissionamento"
+              element={
+                <AppLayout>
+                  <ProtectedRoute ferramenta="comissionamento">
+                    <Comissionamento />
+                  </ProtectedRoute>
+                </AppLayout>
+              }
+            />
+            <Route
+              path="/comissionamento/fluxo/:fluxoId"
+              element={
+                <AppLayout>
+                  <ProtectedRoute ferramenta="comissionamento">
+                    <ComissionamentoFluxo />
+                  </ProtectedRoute>
+                </AppLayout>
+              }
+            />
+            <Route
+              path="/comissionamento/:setor"
+              element={
+                <AppLayout>
+                  <ProtectedRoute ferramenta="comissionamento">
+                    <ComissionamentoSetor />
                   </ProtectedRoute>
                 </AppLayout>
               }

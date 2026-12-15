@@ -6,8 +6,10 @@ import {
 } from './dashboardData'
 import { fetchObrasEscopos } from './obrasEscoposData'
 import { supabase } from './supabaseClient'
-import { AVANCO_CONFIG, FASES_AVANCO } from './avancoIntegradoConfig'
-import { calcularAvancoPorEmpresa, fetchAvancoArquivos } from './avancoIntegradoData'
+// Avanço Integrado removido da navegação (ver bloco comentado abaixo) — os
+// imports que só ele usava ficam comentados junto, pra reativar junto se
+// precisar: import { AVANCO_CONFIG, FASES_AVANCO } from './avancoIntegradoConfig'
+// import { calcularAvancoPorEmpresa, fetchAvancoArquivos } from './avancoIntegradoData'
 import {
   agruparSemanaisPorEscopo,
   contarFinalizadasSemanaMaisRecente,
@@ -15,6 +17,8 @@ import {
   fetchValidacoesEscopos,
 } from './validacoesData'
 import { dataMaisRecente, fetchTodoHistograma, kpisGerais } from './histogramaData'
+import { SETORES_COMISSIONAMENTO } from './comissionamentoConfig'
+import { fetchMarcosPorSetor } from './comissionamentoData'
 
 // Resumo do card "Controle de RDO": total a aprovar + atrasadas, com uma
 // barra de "taxa de atraso" — mesmos números do topo do dashboard em
@@ -69,54 +73,47 @@ async function estatisticasValidacoes() {
   }
 }
 
-// Resumo do card "Avanço Integrado": total de arquivos já enviados +
-// cobertura média de envio (empresas de input genérico, ex. QUALISOLDA) +
-// % executado mais recente do cronograma (empresas de input xml_ms_project,
-// ex. FORTYS) — só considera a Destilaria Fase I por enquanto, a única
-// fase/ferramenta de verdade habilitada (ver FASES_AVANCO em
-// avancoIntegradoConfig.js).
-async function estatisticasAvancoIntegrado() {
-  const fase = FASES_AVANCO[0].chave
-  const arquivos = await fetchAvancoArquivos(fase)
-
-  const indicadoresCobertura = Object.entries(AVANCO_CONFIG[fase] ?? {}).flatMap(([disciplina, config]) =>
-    Object.entries(config.empresas ?? {})
-      .filter(([, configEmpresa]) => configEmpresa.tipoInput !== 'xml_ms_project')
-      .flatMap(([empresa, configEmpresa]) =>
-        calcularAvancoPorEmpresa(
-          arquivos.filter((arquivo) => arquivo.disciplina === disciplina),
-          { [empresa]: configEmpresa.escopos },
-        ),
-      ),
-  )
-  const comDados = indicadoresCobertura.filter((indicador) => indicador.dataReferencia)
-  const coberturaMedia = comDados.length
-    ? Math.round(comDados.reduce((soma, indicador) => soma + indicador.percentual, 0) / comDados.length)
-    : 0
-
-  // Cronograma FORTYS: % executado geral do arquivo com data_referencia
-  // mais recente (mesma ideia de "data mais recente" usada em
-  // calcularAvancoPorEmpresa, só que lendo direto de avanco_arquivos —
-  // aqui já é um valor percentual pronto, não uma cobertura de envio).
-  const maisRecenteFortys = arquivos
-    .filter((arquivo) => arquivo.empresa === 'FORTYS')
-    .reduce((maisRecente, atual) => (!maisRecente || atual.data_referencia > maisRecente.data_referencia ? atual : maisRecente), null)
-
-  const barras = []
-  if (comDados.length) barras.push({ rotulo: 'Cobertura média de envio', percentual: coberturaMedia, cor: '#7c3aed' })
-  if (maisRecenteFortys?.percentual_executado_geral != null) {
-    barras.push({
-      rotulo: 'Execução FORTYS (cronograma)',
-      percentual: Math.round(maisRecenteFortys.percentual_executado_geral),
-      cor: '#7c3aed',
-    })
-  }
-
-  return {
-    colunas: [{ valor: arquivos.length, rotulo: 'Arquivos enviados' }],
-    barras,
-  }
-}
+// Resumo do card "Avanço Integrado" — comentado junto com a entrada em
+// FERRAMENTAS (ver abaixo); descomentar os dois junto com os imports no
+// topo do arquivo pra reverter a remoção da navegação.
+// async function estatisticasAvancoIntegrado() {
+//   const fase = FASES_AVANCO[0].chave
+//   const arquivos = await fetchAvancoArquivos(fase)
+//
+//   const indicadoresCobertura = Object.entries(AVANCO_CONFIG[fase] ?? {}).flatMap(([disciplina, config]) =>
+//     Object.entries(config.empresas ?? {})
+//       .filter(([, configEmpresa]) => configEmpresa.tipoInput !== 'xml_ms_project')
+//       .flatMap(([empresa, configEmpresa]) =>
+//         calcularAvancoPorEmpresa(
+//           arquivos.filter((arquivo) => arquivo.disciplina === disciplina),
+//           { [empresa]: configEmpresa.escopos },
+//         ),
+//       ),
+//   )
+//   const comDados = indicadoresCobertura.filter((indicador) => indicador.dataReferencia)
+//   const coberturaMedia = comDados.length
+//     ? Math.round(comDados.reduce((soma, indicador) => soma + indicador.percentual, 0) / comDados.length)
+//     : 0
+//
+//   const maisRecenteFortys = arquivos
+//     .filter((arquivo) => arquivo.empresa === 'FORTYS')
+//     .reduce((maisRecente, atual) => (!maisRecente || atual.data_referencia > maisRecente.data_referencia ? atual : maisRecente), null)
+//
+//   const barras = []
+//   if (comDados.length) barras.push({ rotulo: 'Cobertura média de envio', percentual: coberturaMedia, cor: '#7c3aed' })
+//   if (maisRecenteFortys?.percentual_executado_geral != null) {
+//     barras.push({
+//       rotulo: 'Execução FORTYS (cronograma)',
+//       percentual: Math.round(maisRecenteFortys.percentual_executado_geral),
+//       cor: '#7c3aed',
+//     })
+//   }
+//
+//   return {
+//     colunas: [{ valor: arquivos.length, rotulo: 'Arquivos enviados' }],
+//     barras,
+//   }
+// }
 
 // Resumo do card "Histograma": Previsto/Realizado + barra de Índice de
 // Aderência Geral da data de referência mais recente cadastrada (mesmos
@@ -133,6 +130,25 @@ async function estatisticasHistograma() {
       { valor: kpis.realizado, rotulo: 'Realizado' },
     ],
     barras: maisRecente ? [{ rotulo: 'Aderência geral', percentual: kpis.aderencia, cor: '#0891b2' }] : [],
+  }
+}
+
+// Resumo do card "Comissionamento": total de marcos cadastrados (entre os
+// setores já carregados, ver SETORES_COMISSIONAMENTO) + % concluídos.
+async function estatisticasComissionamento() {
+  const marcosPorSetor = await Promise.all(
+    SETORES_COMISSIONAMENTO.map((setor) => fetchMarcosPorSetor(setor.chave)),
+  )
+  const marcos = marcosPorSetor.flat()
+  const concluidos = marcos.filter((marco) => marco.status === 'CONCLUIDO').length
+  const pctConcluido = marcos.length ? Math.round((concluidos / marcos.length) * 100) : 0
+
+  return {
+    colunas: [
+      { valor: marcos.length, rotulo: 'Marcos' },
+      { valor: concluidos, rotulo: 'Concluídos' },
+    ],
+    barras: marcos.length ? [{ rotulo: '% concluído', percentual: pctConcluido, cor: '#0f766e' }] : [],
   }
 }
 
@@ -182,25 +198,31 @@ export const FERRAMENTAS = [
       </svg>
     ),
   },
-  {
-    chave: 'avanco_integrado',
-    titulo: 'Avanço Integrado',
-    categoria: 'Obras · Avanço físico',
-    descricao: 'Envio de arquivos de avanço por disciplina/empresa e indicadores de cobertura, por fase da planta.',
-    href: '/avanco-integrado',
-    corFaixa: '#7c3aed',
-    somenteAdmin: false,
-    carregarEstatisticas: estatisticasAvancoIntegrado,
-    icone: (
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" className="h-6 w-6">
-        <path
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          d="M3.75 19.5h16.5M6.75 19.5v-6M11.25 19.5v-9.75M15.75 19.5V6M20.25 19.5V9.75"
-        />
-      </svg>
-    ),
-  },
+  // Card "Avanço Integrado" removido da navegação a pedido — migrations,
+  // tabelas, dados e os componentes React do módulo (FORTYS, QUALISOLDA,
+  // Gestão Visual) continuam intactos, só inacessíveis pela interface (ver
+  // também as rotas comentadas em App.jsx). Pra reverter: descomentar este
+  // bloco, a função estatisticasAvancoIntegrado e os imports no topo deste
+  // arquivo, e as rotas em App.jsx.
+  // {
+  //   chave: 'avanco_integrado',
+  //   titulo: 'Avanço Integrado',
+  //   categoria: 'Obras · Avanço físico',
+  //   descricao: 'Envio de arquivos de avanço por disciplina/empresa e indicadores de cobertura, por fase da planta.',
+  //   href: '/avanco-integrado',
+  //   corFaixa: '#7c3aed',
+  //   somenteAdmin: false,
+  //   carregarEstatisticas: estatisticasAvancoIntegrado,
+  //   icone: (
+  //     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" className="h-6 w-6">
+  //       <path
+  //         strokeLinecap="round"
+  //         strokeLinejoin="round"
+  //         d="M3.75 19.5h16.5M6.75 19.5v-6M11.25 19.5v-9.75M15.75 19.5V6M20.25 19.5V9.75"
+  //       />
+  //     </svg>
+  //   ),
+  // },
   {
     chave: 'histograma',
     titulo: 'Histograma',
@@ -216,6 +238,25 @@ export const FERRAMENTAS = [
           strokeLinecap="round"
           strokeLinejoin="round"
           d="M4.5 19.5h15M7.5 19.5V10.5M12 19.5V6M16.5 19.5v-7.5"
+        />
+      </svg>
+    ),
+  },
+  {
+    chave: 'comissionamento',
+    titulo: 'Comissionamento',
+    categoria: 'Obras · Comissionamento',
+    descricao: 'Marcos e fluxogramas de comissionamento por setor, com status atual de cada nó (isométricos, bombas, equipamentos...).',
+    href: '/comissionamento',
+    corFaixa: '#0f766e',
+    somenteAdmin: false,
+    carregarEstatisticas: estatisticasComissionamento,
+    icone: (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" className="h-6 w-6">
+        <path
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          d="M4.5 6.75h4.5v4.5h-4.5v-4.5ZM4.5 15h4.5v4.5h-4.5V15ZM15 6.75h4.5v4.5H15v-4.5ZM9 9h6M15 9v3.75a2.25 2.25 0 0 1-2.25 2.25H9M17.25 15v4.5"
         />
       </svg>
     ),
