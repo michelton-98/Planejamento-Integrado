@@ -15,6 +15,7 @@ import {
   calcularSnapshot,
   calcularSpi,
   construirLinhasDoTempo,
+  construirLinhasDoTempoBaseline,
   farolSpi,
   montarLinhasTabela,
   percentualPrevistoAcumulado,
@@ -52,19 +53,17 @@ function useSnapshotsFase(fase, datas) {
   }, [fase])
 
   const linhasDoTempo = useMemo(() => (dados ? construirLinhasDoTempo(dados) : null), [dados])
+  const baselineLinhasDoTempo = useMemo(() => (dados ? construirLinhasDoTempoBaseline(dados) : null), [dados])
 
   const snapshots = useMemo(() => {
     if (!dados || !linhasDoTempo) return null
     const mapa = new Map()
     for (const dataISO of datas) {
-      mapa.set(
-        dataISO,
-        calcularSnapshot({ itens: dados.baseAtiva?.itens ?? [], linhasDoTempo, baselinePorItemEtapa: dados.baselinePorItemEtapa }, dataISO),
-      )
+      mapa.set(dataISO, calcularSnapshot({ itens: dados.baseAtiva?.itens ?? [], linhasDoTempo, baselineLinhasDoTempo }, dataISO))
     }
     return mapa
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dados, linhasDoTempo, datas.join(',')])
+  }, [dados, linhasDoTempo, baselineLinhasDoTempo, datas.join(',')])
 
   return { temBase: Boolean(dados?.baseAtiva), snapshots, erro, carregando: !dados && !erro }
 }

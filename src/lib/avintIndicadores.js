@@ -42,6 +42,32 @@ export function construirLinhasDoTempo({ envios, itensPorEnvio }) {
   return porItem
 }
 
+/**
+ * Mesma ideia de construirLinhasDoTempo, só que pro Baseline QUALISOLDA —
+ * agora pode haver vários envios ativos por escopo+data (ver migration
+ * 0032), formando um HISTÓRICO por item+etapa (não mais um valor único):
+ * cada baseline vale a partir da sua própria data de referência; pra
+ * datas anteriores, usa o evento anterior daquele item (= daquele
+ * escopo), se existir (ver item 3 do pedido original).
+ */
+export function construirLinhasDoTempoBaseline({ enviosBaseline, itensPorEnvioBaseline }) {
+  const porItem = new Map() // Map<itemId, Map<etapa, Array<{data, percentual}>>>
+  const enviosOrdenados = [...(enviosBaseline ?? [])].sort((a, b) => a.data_referencia.localeCompare(b.data_referencia))
+
+  for (const envio of enviosOrdenados) {
+    const linhas = itensPorEnvioBaseline?.get(envio.id) ?? []
+    for (const linha of linhas) {
+      if (!linha.item_id) continue
+      if (!porItem.has(linha.item_id)) porItem.set(linha.item_id, new Map())
+      const porEtapa = porItem.get(linha.item_id)
+      if (!porEtapa.has(linha.etapa)) porEtapa.set(linha.etapa, [])
+      porEtapa.get(linha.etapa).push({ data: envio.data_referencia, percentual: Number(linha.percentual_considerado) || 0 })
+    }
+  }
+
+  return porItem
+}
+
 /** Último evento com data ≤ `dataISO` de uma lista já ordenada crescente — null se nenhum. */
 function ultimoAte(lista, dataISO) {
   let resultado = null
@@ -85,10 +111,12 @@ function massaDaEtapa(item, etapa) {
  * Snapshot completo da fase numa data de referência: estado por item+etapa
  * (pra Fluxos), linhas agregadas por categoria (pra tabela da Visão
  * Geral), total geral, avanço por empresa e avanço "sem equipamentos".
- * `baselinePorItemEtapa`: Map<itemId, Map<etapa, percentual>> com o
- * baseline QUALISOLDA (só Fase I) — undefined/null em fases sem baseline.
+ * `baselineLinhasDoTempo`: Map<itemId, Map<etapa, Array<{data,percentual}>>>
+ * com o HISTÓRICO do baseline QUALISOLDA por item (ver
+ * construirLinhasDoTempoBaseline — só Fase I) — undefined/null em fases
+ * sem baseline.
  */
-export function calcularSnapshot({ itens, linhasDoTempo, baselinePorItemEtapa }, dataISO) {
+export function calcularSnapshot({ itens, linhasDoTempo, baselineLinhasDoTempo }, dataISO) {
   const porItem = []
   let previstoTotal = 0
   let realizadoTotal = 0
@@ -112,7 +140,9 @@ export function calcularSnapshot({ itens, linhasDoTempo, baselinePorItemEtapa },
     for (const etapa of etapasDoItem(item.tipo)) {
       const massaEtapa = massaDaEtapa(item, etapa)
       const porEmpresaEtapa = linhasItem?.get(etapa) ?? new Map()
-      const baselinePercentual = baselinePorItemEtapa?.get(item.id)?.get(etapa)
+      const baselineTimelineItem = baselineLinhasDoTempo?.get(item.id)?.get(etapa)
+      const eventoBaseline = baselineTimelineItem ? ultimoAte(baselineTimelineItem, dataISO) : null
+      const baselinePercentual = eventoBaseline ? eventoBaseline.percentual : undefined
       const estado = estadoItemEtapa(porEmpresaEtapa, dataISO, baselinePercentual)
       const massaRealizada = massaEtapa * (estado.percentualFinal / 100)
 

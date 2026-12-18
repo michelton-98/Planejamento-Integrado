@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import Spinner from '../Spinner'
 import {
+  ESCOPOS_QUALISOLDA,
   FASES_AVINT,
   PESO_ETAPA_PADRAO,
   empresasDaFase,
@@ -13,8 +14,8 @@ import {
   tituloFase,
 } from '../../lib/avintConfig'
 import { processarXmlAvint } from '../../lib/avintXmlWorkerClient'
-import { processarBaseMassasXlsx } from '../../lib/avintXlsxWorkerClient'
-import { construirIndiceBase, deveBloquearPorNaoCasados, processarLinhasEnvio } from '../../lib/avintRegras'
+import { processarBaseMassasXlsx, processarBaselineQualisoldaXlsx } from '../../lib/avintXlsxWorkerClient'
+import { casarItem, construirIndiceBase, deveBloquearPorNaoCasados, processarLinhasEnvio, resumoBaselinePorCategoria } from '../../lib/avintRegras'
 import {
   confirmarBaselineQualisolda,
   confirmarEnvioSemanal,
@@ -61,6 +62,12 @@ export default function AvintInput({ usuario }) {
   const [arquivoCarbono, setArquivoCarbono] = useState(null)
   const [arquivoInox, setArquivoInox] = useState(null)
   const [origemBase, setOrigemBase] = useState('')
+
+  // Baseline QUALISOLDA (item 1.6/2; por escopo — ver migration 0032)
+  const [escopoBaseline, setEscopoBaseline] = useState(ESCOPOS_QUALISOLDA[0].chave)
+  const [modoBaseline, setModoBaseline] = useState('xlsx') // 'xlsx' | 'antigo'
+  const [arquivoBaseline, setArquivoBaseline] = useState(null)
+  const [dataReferenciaBaseline, setDataReferenciaBaseline] = useState(() => quartaMaisRecente())
   const [dataQualisolda, setDataQualisolda] = useState('')
   const [datasQualisoldaDisponiveis, setDatasQualisoldaDisponiveis] = useState([])
 
@@ -94,11 +101,11 @@ export default function AvintInput({ usuario }) {
   }, [fase])
 
   useEffect(() => {
-    if (tipoEnvio !== 'baseline_qualisolda') return
-    fetchDatasQualisoldaAntigas()
+    if (tipoEnvio !== 'baseline_qualisolda' || modoBaseline !== 'antigo') return
+    fetchDatasQualisoldaAntigas(escopoBaseline)
       .then(setDatasQualisoldaDisponiveis)
       .catch((err) => setErro(err.message))
-  }, [tipoEnvio])
+  }, [tipoEnvio, modoBaseline, escopoBaseline])
 
   async function recarregarEnvios() {
     setCarregandoEnvios(true)
@@ -182,25 +189,53 @@ export default function AvintInput({ usuario }) {
     }
   }
 
-  // --- Processar: Baseline QUALISOLDA ------------------------------------
+  // --- Processar: Baseline QUALISOLDA (por escopo — ver item 1 do pedido
+  //     de ajuste/migration 0032) ------------------------------------------
 
-  async function processarBaseline() {
-    if (!dataQualisolda) return setErro('Escolha a data de referência da QUALISOLDA.')
+  function montarPreviaBaseline({ linhas, dataReferencia, nomeArquivo }) {
+    const casados = linhas.filter((l) => l.itemId).length
+    const categorias = resumoBaselinePorCategoria(linhas, baseAtiva.itens)
+    setPrevia({
+      tipo: 'baseline',
+      escopo: escopoBaseline,
+      dataReferencia,
+      nomeArquivo,
+      linhas,
+      categorias,
+      totais: { itensLidos: linhas.length, itensCasados: casados, itensNaoCasados: linhas.length - casados },
+    })
+  }
+
+  async function processarBaselineXlsx() {
+    if (!arquivoBaseline) return setErro('Selecione o memorial (.xlsx) do escopo escolhido.')
     if (!baseAtiva) return setErro('Esta fase ainda não tem uma Base de massas importada.')
     setProcessando(true)
     setErro(null)
     try {
-      const linhas = await montarBaselineQualisolda(dataQualisolda, baseAtiva.itens)
+      const linhasBrutas = await processarBaselineQualisoldaXlsx(escopoBaseline, arquivoBaseline)
+      const indiceBase = construirIndiceBase(baseAtiva.itens)
+      const usoPorChave = new Map()
+      const linhas = linhasBrutas.map((l) => ({ ...l, itemId: casarItem(indiceBase, l.nomeOriginal, l.tipo, usoPorChave)?.id ?? null }))
+      montarPreviaBaseline({ linhas, dataReferencia: dataReferenciaBaseline, nomeArquivo: arquivoBaseline.name })
+    } catch (err) {
+      setErro(err.message)
+    } finally {
+      setProcessando(false)
+    }
+  }
+
+  async function processarBaselineAntigo() {
+    if (!dataQualisolda) return setErro('Escolha a data de referência (corte) da QUALISOLDA.')
+    if (!baseAtiva) return setErro('Esta fase ainda não tem uma Base de massas importada.')
+    setProcessando(true)
+    setErro(null)
+    try {
+      const { linhas, dataReferenciaReal } = await montarBaselineQualisolda(escopoBaseline, dataQualisolda, baseAtiva.itens)
       if (linhas.length === 0) {
-        setErro('Não foram encontrados envios antigos da QUALISOLDA até esta data.')
+        setErro(`Não foi encontrado nenhum envio antigo da QUALISOLDA pro escopo "${ESCOPOS_QUALISOLDA.find((e) => e.chave === escopoBaseline)?.titulo}" até esta data.`)
         return
       }
-      const casados = linhas.filter((l) => l.itemId).length
-      setPrevia({
-        tipo: 'baseline',
-        linhas,
-        totais: { itensLidos: linhas.length, itensCasados: casados, itensNaoCasados: linhas.length - casados },
-      })
+      montarPreviaBaseline({ linhas, dataReferencia: dataReferenciaReal, nomeArquivo: `Importado das tabelas antigas (corte ${formatarDataBR(dataQualisolda)})` })
     } catch (err) {
       setErro(err.message)
     } finally {
@@ -212,9 +247,17 @@ export default function AvintInput({ usuario }) {
     setConfirmando(true)
     setErro(null)
     try {
-      await confirmarBaselineQualisolda({ fase, dataReferencia: dataQualisolda, linhas: previa.linhas, usuario })
+      await confirmarBaselineQualisolda({
+        fase,
+        escopo: previa.escopo,
+        dataReferencia: previa.dataReferencia,
+        linhas: previa.linhas,
+        usuario,
+        nomeArquivo: previa.nomeArquivo,
+      })
       setMensagemSucesso('Baseline QUALISOLDA registrado com sucesso.')
       setPrevia(null)
+      setArquivoBaseline(null)
       recarregarEnvios()
     } catch (err) {
       setErro(err.message)
@@ -368,29 +411,85 @@ export default function AvintInput({ usuario }) {
           <div className="flex flex-col gap-4">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
-                <Rotulo>Data de referência da QUALISOLDA (último estado conhecido)</Rotulo>
-                <select className={classeInput} value={dataQualisolda} onChange={(e) => setDataQualisolda(e.target.value)}>
-                  <option value="">Selecione...</option>
-                  {datasQualisoldaDisponiveis.map((d) => (
-                    <option key={d} value={d}>
-                      {formatarDataBR(d)}
+                <Rotulo>Escopo</Rotulo>
+                <select className={classeInput} value={escopoBaseline} onChange={(e) => { setEscopoBaseline(e.target.value); limparPrevia() }}>
+                  {ESCOPOS_QUALISOLDA.map((e) => (
+                    <option key={e.chave} value={e.chave}>
+                      {e.titulo}
                     </option>
                   ))}
                 </select>
               </div>
+              <div>
+                <Rotulo>Origem</Rotulo>
+                <select className={classeInput} value={modoBaseline} onChange={(e) => { setModoBaseline(e.target.value); limparPrevia() }}>
+                  <option value="xlsx">Memorial de cálculo (.xlsx)</option>
+                  <option value="antigo">Importar das tabelas antigas</option>
+                </select>
+              </div>
             </div>
-            <p className="text-xs text-gray-500 dark:text-slate-400">
-              Monta o baseline a partir do último envio já gravado da QUALISOLDA (tabelas do módulo antigo) em cada escopo, com data de
-              referência até a selecionada.
-            </p>
-            <button
-              type="button"
-              disabled={processando || !dataQualisolda}
-              onClick={processarBaseline}
-              className="self-start rounded-lg bg-navy px-4 py-2 text-sm font-medium text-white hover:bg-navy/90 disabled:opacity-50 dark:bg-slate-700"
-            >
-              {processando ? <Spinner className="h-4 w-4" /> : 'Montar prévia do baseline'}
-            </button>
+
+            {modoBaseline === 'xlsx' ? (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div>
+                  <Rotulo>Memorial do escopo (.xlsx)</Rotulo>
+                  <input
+                    type="file"
+                    accept=".xlsx"
+                    className="block w-full text-sm text-gray-600 file:mr-3 file:rounded-lg file:border-0 file:bg-accent file:px-3 file:py-2 file:text-sm file:font-medium file:text-white dark:text-slate-300"
+                    onChange={(e) => setArquivoBaseline(e.target.files?.[0] ?? null)}
+                  />
+                </div>
+                <div>
+                  <Rotulo>Data de referência do memorial (quarta-feira)</Rotulo>
+                  <select className={classeInput} value={dataReferenciaBaseline} onChange={(e) => setDataReferenciaBaseline(e.target.value)}>
+                    {quartas.map((q) => (
+                      <option key={q.iso} value={q.iso}>
+                        {q.br}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-end">
+                  <button
+                    type="button"
+                    disabled={processando || !arquivoBaseline}
+                    onClick={processarBaselineXlsx}
+                    className="rounded-lg bg-navy px-4 py-2 text-sm font-medium text-white hover:bg-navy/90 disabled:opacity-50 dark:bg-slate-700"
+                  >
+                    {processando ? <Spinner className="h-4 w-4" /> : 'Processar memorial'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <div>
+                    <Rotulo>Data de referência da QUALISOLDA (corte)</Rotulo>
+                    <select className={classeInput} value={dataQualisolda} onChange={(e) => setDataQualisolda(e.target.value)}>
+                      <option value="">Selecione...</option>
+                      {datasQualisoldaDisponiveis.map((d) => (
+                        <option key={d} value={d}>
+                          {formatarDataBR(d)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <p className="text-xs text-gray-500 dark:text-slate-400">
+                  Monta o baseline a partir do último envio já gravado deste escopo nas tabelas do módulo antigo, com data até a
+                  selecionada — a data REAL do envio encontrado é a que fica gravada (pode ser anterior ao corte escolhido).
+                </p>
+                <button
+                  type="button"
+                  disabled={processando || !dataQualisolda}
+                  onClick={processarBaselineAntigo}
+                  className="self-start rounded-lg bg-navy px-4 py-2 text-sm font-medium text-white hover:bg-navy/90 disabled:opacity-50 dark:bg-slate-700"
+                >
+                  {processando ? <Spinner className="h-4 w-4" /> : 'Montar prévia do baseline'}
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -472,11 +571,44 @@ export default function AvintInput({ usuario }) {
       )}
 
       {previa?.tipo === 'baseline' && (
-        <Secao titulo="Prévia do baseline QUALISOLDA">
-          <div className="mb-4 grid grid-cols-2 gap-4 sm:grid-cols-3">
+        <Secao titulo={`Prévia do baseline QUALISOLDA — ${ESCOPOS_QUALISOLDA.find((e) => e.chave === previa.escopo)?.titulo}`}>
+          <div className="mb-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
             <Metrica rotulo="Itens" valor={previa.totais.itensLidos} />
             <Metrica rotulo="Casados" valor={previa.totais.itensCasados} />
             <Metrica rotulo="Não casados" valor={previa.totais.itensNaoCasados} />
+            <Metrica rotulo="Data de referência" valor={formatarDataBR(previa.dataReferencia)} />
+          </div>
+          {previa.totais.itensNaoCasados > 0 && (
+            <p className="mb-2 text-sm text-alert">
+              {previa.totais.itensNaoCasados} item(ns) não casaram com a Base de massas ativa — não entram na massa realizada abaixo.
+            </p>
+          )}
+          <p className="mb-2 text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-slate-400">
+            Massa realizada por categoria (conferir contra o resumo do próprio memorial)
+          </p>
+          <div className="mb-4 overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-gray-200 text-left text-xs uppercase tracking-wide text-gray-500 dark:border-slate-700 dark:text-slate-400">
+                  <th className="py-2 pr-3">Categoria</th>
+                  <th className="py-2 pr-3 text-right">Massa (kg)</th>
+                  <th className="py-2 pr-3 text-right">Realizado (kg)</th>
+                  <th className="py-2 pr-3 text-right">Avanço</th>
+                </tr>
+              </thead>
+              <tbody>
+                {previa.categorias
+                  .filter((c) => c.massa > 0)
+                  .map((c) => (
+                    <tr key={c.chave} className="border-b border-gray-100 dark:border-slate-700">
+                      <td className="py-2 pr-3">{c.titulo}</td>
+                      <td className="py-2 pr-3 text-right tabular-nums">{formatarKg(c.massa)}</td>
+                      <td className="py-2 pr-3 text-right tabular-nums">{formatarKg(c.realizado)}</td>
+                      <td className="py-2 pr-3 text-right font-medium">{formatarPercentual(c.percentual, 2)}</td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
           </div>
           <BotoesConfirmar onConfirmar={confirmarBaseline} onCancelar={limparPrevia} confirmando={confirmando} />
         </Secao>

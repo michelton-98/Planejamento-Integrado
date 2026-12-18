@@ -240,48 +240,98 @@ const COLS_TUBULACAO_INOX = {
   colPesoExecutado: 19, // T — já vem calculada (F×S) no arquivo; prefere ler direto
 }
 
-const EQUIPAMENTOS_START_ROW = 13 // linha 14 (1-indexed)
-
-/** Coluna N: marcação manual de engenharia "Trocador de Calor de Barras" — "SIM" (sem diferenciar maiúsculas) vira true, qualquer outro valor (inclusive vazio) vira false. Independente de tipo_equipamento/classificacao — ver migration 0025. */
+/** Coluna "N" (trocador de calor de barras, ver migration 0025) — "SIM" (sem diferenciar maiúsculas) vira true, qualquer outro valor (inclusive vazio) vira false. */
 function ehTrocadorCalorBarras(valor) {
   return normalizar(valor) === 'SIM'
 }
 
-/** Lê os itens de "MC Equipamentos" — para quando a coluna C (TAG) fica vazia (linha de totais). CONDENSADOR entra como EQUIPAMENTO (só existe 1 item assim hoje). */
+/**
+ * Lê os itens de "MC Equipamentos". Localiza TAG e AVANÇO (agregado) por
+ * TEXTO de cabeçalho, nunca por coluna fixa — uma revisão de nov/2026 do
+ * memorial inseriu a coluna "FECHAMENTO TUBULAÇÃO" (4º critério da regra
+ * dos 80%, ver item 1.4) entre FIXAÇÃO e AVANÇO, empurrando AVANÇO/PESO
+ * EXECUTADO 2 colunas pra direita (de K/L pra M/N) — só essas 2 colunas
+ * mudaram de posição; IÇAMENTO/ALINHAMENTO/FIXAÇÃO e a classificação
+ * continuam nas mesmas colunas de sempre (F/H/J e a logo após PESO
+ * EXECUTADO), então ficam em posição fixa mesmo — só usadas pela Base de
+ * massas/Gestão Visual do módulo antigo, não pelo Baseline.
+ */
 function lerEquipamentos(linhas) {
+  let linhaCab = -1
+  let colTag = -1
+  for (let l = 0; l < linhas.length && linhaCab === -1; l++) {
+    const linha = linhas[l] ?? []
+    for (let c = 0; c < linha.length; c++) {
+      if (normalizar(linha[c]) === 'TAG') {
+        linhaCab = l
+        colTag = c
+        break
+      }
+    }
+  }
+  if (linhaCab === -1) {
+    throw new Error('Não foi encontrado o cabeçalho "TAG" na planilha "MC Equipamentos".')
+  }
+  const colPesoTotal = colTag + 1
+
+  let colAvanco = -1
+  const linhaHeader = linhas[linhaCab] ?? []
+  for (let c = 0; c < linhaHeader.length; c++) {
+    if (normalizar(linhaHeader[c]) === 'AVANCO') {
+      colAvanco = c
+      break
+    }
+  }
+  if (colAvanco === -1) {
+    throw new Error('Não foi encontrada a coluna "AVANÇO" (agregada) na planilha "MC Equipamentos".')
+  }
+  const colPesoExecutado = colAvanco + 1
+  const colClassificacao = colPesoExecutado + 1
+
   const itens = []
-  let linha = EQUIPAMENTOS_START_ROW
+  let linha = linhaCab + 1
+  // Pula as linhas de sub-cabeçalho (pesos/"% AVANÇO" etc.) até achar a
+  // primeira linha com TAG preenchido — não é uma quantidade fixa de
+  // linhas (varia entre revisões).
+  while (linha < linhas.length && (celula(linhas, linha, colTag) === null || celula(linhas, linha, colTag) === undefined || celula(linhas, linha, colTag) === '')) {
+    linha++
+  }
 
   while (linha < linhas.length) {
-    const tag = celula(linhas, linha, 2) // C
+    const tag = celula(linhas, linha, colTag)
     if (tag === null || tag === undefined || tag === '') break
 
-    const pesoTotal = paraNumero(celula(linhas, linha, 3)) // D
+    const pesoTotal = paraNumero(celula(linhas, linha, colPesoTotal))
     if (pesoTotal === null) {
       throw new Error(`Peso total ausente/inválido no equipamento "${tag}" (linha ${linha + 1}).`)
     }
 
-    const classificacaoBruta = normalizar(celula(linhas, linha, 12)) // M
-    const classificacao = classificacaoBruta === 'CONDENSADOR' ? 'EQUIPAMENTO' : classificacaoBruta
+    const classificacaoBruta = normalizar(celula(linhas, linha, colClassificacao))
+    const classificacao =
+      classificacaoBruta === 'CONDENSADOR'
+        ? 'EQUIPAMENTO'
+        : ['TORRE', 'EQUIPAMENTO'].includes(classificacaoBruta)
+          ? classificacaoBruta
+          : null // revisões mais novas não trazem mais essa coluna — ver item 4 do pedido original
 
     itens.push({
-      tipoEquipamento: celula(linhas, linha, 1) ?? null, // B
+      tipoEquipamento: celula(linhas, linha, colTag - 1) ?? null,
       tag: String(tag),
       classificacao,
       pesoTotal,
-      percentualIcamento: paraPercentual(celula(linhas, linha, 5)), // F
-      percentualAlinhamento: paraPercentual(celula(linhas, linha, 7)), // H
-      percentualFixacao: paraPercentual(celula(linhas, linha, 9)), // J
-      percentualTotal: paraPercentual(celula(linhas, linha, 10)), // K
-      pesoExecutado: paraNumero(celula(linhas, linha, 11)) ?? 0, // L
-      trocadorCalorBarras: ehTrocadorCalorBarras(celula(linhas, linha, 13)), // N
+      percentualIcamento: paraPercentual(celula(linhas, linha, 5)),
+      percentualAlinhamento: paraPercentual(celula(linhas, linha, 7)),
+      percentualFixacao: paraPercentual(celula(linhas, linha, 9)),
+      percentualTotal: paraPercentual(celula(linhas, linha, colAvanco)),
+      pesoExecutado: paraNumero(celula(linhas, linha, colPesoExecutado)) ?? 0,
+      trocadorCalorBarras: ehTrocadorCalorBarras(celula(linhas, linha, 13)),
     })
 
     linha++
   }
 
   if (itens.length === 0) {
-    throw new Error('Nenhum equipamento encontrado na planilha "MC Equipamentos" a partir da linha 14.')
+    throw new Error('Nenhum equipamento encontrado na planilha "MC Equipamentos".')
   }
 
   return itens
@@ -311,7 +361,6 @@ export function parseQualisoldaInox(workbook) {
   const percentualExecutadoGeral = somaPesoTotal > 0 ? (somaPesoExecutado / somaPesoTotal) * 100 : null
 
   const linhasEquip = sheetParaLinhas(workbook, 'MC Equipamentos', '')
-  validarCabecalho(linhasEquip, 9, 10, 'AVANC', 'coluna K (% avanço total do equipamento)')
   const equipamentos = lerEquipamentos(linhasEquip)
 
   const somaPesoTotalEquip = equipamentos.reduce((soma, item) => soma + item.pesoTotal, 0)

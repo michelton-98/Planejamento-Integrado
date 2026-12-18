@@ -21,6 +21,41 @@ export function tituloFase(chave) {
   return FASES_AVINT.find((f) => f.chave === chave)?.titulo || chave
 }
 
+// Escopos do Baseline QUALISOLDA (Fase I) — cada um com seu próprio
+// memorial de cálculo e sua própria data de referência (ver migration
+// 0032: 1 baseline ativo por fase+escopo, não mais 1 por fase inteira).
+// `escopoAntigo`: nome usado nas tabelas do módulo ANTIGO (avanco_arquivos.
+// escopo) — só pra "importar do último envio já gravado" continuar
+// funcionando por escopo.
+export const ESCOPOS_QUALISOLDA = [
+  { chave: 'carbono', titulo: 'Interligação de Carbono', escopoAntigo: 'Interligação de Carbono' },
+  { chave: 'inox_equipamentos', titulo: 'Interligação de Inox e Equipamentos', escopoAntigo: 'Interligação de Inox e Equipamentos' },
+]
+
+export function tituloEscopoQualisolda(chave) {
+  return ESCOPOS_QUALISOLDA.find((e) => e.chave === chave)?.titulo || chave
+}
+
+/**
+ * Combina o % de Montagem com o % de Pintura de um item QUALISOLDA numa
+ * única "montagem" (etapa do Avanço Integrado só tem Fabricação/Montagem —
+ * ver item 1.3) — pesos fixos 0.65 montagem / 0.05 pintura (dentro dos
+ * 0.70 que sobram do 0.30 de Fabricação), mesma proporção usada desde o
+ * módulo antigo (ver PESO_FABRICACAO/PESO_MONTAGEM/PESO_PINTURA em
+ * qualisoldaXlsxParse.js) — deliberadamente NÃO lida do memorial (os pesos
+ * internos mudam de revisão pra revisão — ver "Decisões tomadas" do
+ * resumo; usar sempre a MESMA proporção aqui mantém o baseline comparável
+ * entre uploads diferentes). `percentualPintura` ausente (null/undefined)
+ * = escopo sem pintura própria (ex.: tubulação Inox) — devolve o % de
+ * Montagem sem ajuste nenhum.
+ */
+export function combinarMontagemComPintura(percentualMontagem, percentualPintura) {
+  if (percentualPintura === null || percentualPintura === undefined) return percentualMontagem ?? 0
+  const mont = percentualMontagem ?? 0
+  const pint = percentualPintura ?? 0
+  return (mont * 0.65 + pint * 0.05) / 0.7
+}
+
 // Escopo esperado por empresa, dentro de cada fase — usado pro dropdown de
 // Empresa (filtrado pela fase) e pro alerta FORA DE ESCOPO (empresa
 // reportando avanço em material/categoria que não é dela). `materiais`:

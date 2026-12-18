@@ -12,7 +12,7 @@ import {
   tituloFase,
 } from '../../lib/avintConfig'
 import { fetchAlertas, fetchDadosIndicadoresFase } from '../../lib/avintData'
-import { calcularSnapshot, construirLinhasDoTempo } from '../../lib/avintIndicadores'
+import { calcularSnapshot, construirLinhasDoTempo, construirLinhasDoTempoBaseline } from '../../lib/avintIndicadores'
 
 /** Monta a árvore (containers aninhados + folhas) a partir dos itens da base + o snapshot calculado — ver item 4 do prompt original. */
 function construirArvore(itens, snapshot, chavesComAlerta) {
@@ -193,7 +193,8 @@ export default function AvintFluxos({ dataReferencia, onMudarData }) {
   const arvore = useMemo(() => {
     if (!dados?.baseAtiva) return null
     const linhasDoTempo = construirLinhasDoTempo(dados)
-    const snapshot = calcularSnapshot({ itens: dados.baseAtiva.itens, linhasDoTempo, baselinePorItemEtapa: dados.baselinePorItemEtapa }, dataReferencia)
+    const baselineLinhasDoTempo = construirLinhasDoTempoBaseline(dados)
+    const snapshot = calcularSnapshot({ itens: dados.baseAtiva.itens, linhasDoTempo, baselineLinhasDoTempo }, dataReferencia)
     const chavesComAlerta = new Set(alertas.map((a) => a.item_chave).filter(Boolean))
     return construirArvore(dados.baseAtiva.itens, snapshot, chavesComAlerta)
   }, [dados, alertas, dataReferencia])

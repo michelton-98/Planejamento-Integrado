@@ -8,7 +8,7 @@ import { fetchObrasEscopos } from './obrasEscoposData'
 import { supabase } from './supabaseClient'
 import { FASES_AVINT, quartaMaisRecente } from './avintConfig'
 import { fetchAlertas, fetchDadosIndicadoresFase } from './avintData'
-import { calcularSnapshot, construirLinhasDoTempo } from './avintIndicadores'
+import { calcularSnapshot, construirLinhasDoTempo, construirLinhasDoTempoBaseline } from './avintIndicadores'
 import {
   agruparSemanaisPorEscopo,
   contarFinalizadasSemanaMaisRecente,
@@ -87,7 +87,8 @@ async function estatisticasAvancoIntegrado() {
     alertasAbertos += alertas.length
     if (!dados.baseAtiva) continue
     const linhasDoTempo = construirLinhasDoTempo(dados)
-    const snapshot = calcularSnapshot({ itens: dados.baseAtiva.itens, linhasDoTempo, baselinePorItemEtapa: dados.baselinePorItemEtapa }, dataRef)
+    const baselineLinhasDoTempo = construirLinhasDoTempoBaseline(dados)
+    const snapshot = calcularSnapshot({ itens: dados.baseAtiva.itens, linhasDoTempo, baselineLinhasDoTempo }, dataRef)
     previstoTotal += snapshot.previstoTotal
     realizadoTotal += snapshot.realizadoTotal
   }

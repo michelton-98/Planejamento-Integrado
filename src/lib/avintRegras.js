@@ -14,14 +14,19 @@ import { chaveSemPrefixoDiametro, escopoEmpresa, normalizarChave, percentualCons
  * todas as linhas de um envio) — chave principal (normalizarChave) +
  * fallback pra tubulação sem o prefixo de diâmetro (ver item 2 do prompt
  * original: "16 P-05143-..." casa com "P-05143-..." se a chave completa
- * não bater).
+ * não bater). `porChave` guarda uma LISTA por chave (não um item só) —
+ * achado verificando o memorial de Inox/Equipamentos: a mesma TAG pode
+ * nomear 2 itens FISICAMENTE diferentes (ex. "E-708" = Evaporador 110,5t
+ * classificado torre + Plataforma 5,3t classificada equipamento, ambos
+ * repetidos na mesma ordem no arquivo E na base) — ver casarItem.
  */
 export function construirIndiceBase(itensBase) {
   const porChave = new Map()
   const porChaveSemPrefixo = new Map()
   for (const item of itensBase) {
     const chave = normalizarChave(item.nome, item.tipo)
-    if (!porChave.has(chave)) porChave.set(chave, item)
+    if (!porChave.has(chave)) porChave.set(chave, [])
+    porChave.get(chave).push(item)
     if (item.tipo === 'tubulacao') {
       const chaveSemPrefixo = chaveSemPrefixoDiametro(item.nome)
       if (!porChaveSemPrefixo.has(chaveSemPrefixo)) porChaveSemPrefixo.set(chaveSemPrefixo, item)
@@ -30,11 +35,27 @@ export function construirIndiceBase(itensBase) {
   return { porChave, porChaveSemPrefixo }
 }
 
-/** Acha o item da base correspondente a uma linha extraída do envio (XML/baseline) — null se não casar. */
-export function casarItem(indiceBase, nomeOuTag, tipo) {
+/**
+ * Acha o item da base correspondente a uma linha extraída do envio
+ * (XML/baseline) — null se não casar. Quando a chave tem MAIS de um item
+ * candidato (TAG duplicada — ver construirIndiceBase), `usoPorChave`
+ * (Map vazio criado pelo CHAMADOR, 1 por envio processado) consome os
+ * candidatos na ordem em que aparecem no arquivo/base, pareando a 1ª
+ * ocorrência da TAG no arquivo com o 1º item daquele nome na base, a 2ª
+ * com o 2º, etc. — em vez de toda ocorrência colapsar sempre no mesmo
+ * item (bug: inflava a massa de um item e zerava o outro, ver histórico).
+ * Sem `usoPorChave` (chamadas antigas/pontuais), sempre pega o 1º —
+ * comportamento idêntico ao de antes pra TAGs sem duplicata (o caso
+ * imensamente mais comum).
+ */
+export function casarItem(indiceBase, nomeOuTag, tipo, usoPorChave) {
   const chave = normalizarChave(nomeOuTag, tipo)
-  const direto = indiceBase.porChave.get(chave)
-  if (direto) return direto
+  const candidatos = indiceBase.porChave.get(chave)
+  if (candidatos && candidatos.length > 0) {
+    const indice = usoPorChave ? (usoPorChave.get(chave) ?? 0) : 0
+    if (usoPorChave) usoPorChave.set(chave, indice + 1)
+    return candidatos[Math.min(indice, candidatos.length - 1)]
+  }
   if (tipo === 'tubulacao') {
     const semPrefixo = indiceBase.porChaveSemPrefixo.get(chaveSemPrefixoDiametro(nomeOuTag))
     if (semPrefixo) return semPrefixo
@@ -58,9 +79,10 @@ export function processarLinhasEnvio(linhasBrutas, { indiceBase, pesoFabricacao,
 
   const linhas = []
   let casados = 0
+  const usoPorChave = new Map()
 
   for (const bruto of linhasBrutas) {
-    const item = casarItem(indiceBase, bruto.nomeOriginal, bruto.tipo)
+    const item = casarItem(indiceBase, bruto.nomeOriginal, bruto.tipo, usoPorChave)
     const percentualReportado = Math.max(0, Number(bruto.percentualReportado) || 0)
     const considerado = percentualConsiderado(bruto.tipo, percentualReportado)
 
@@ -171,4 +193,54 @@ export function detectarMultiEmpresa(percentuaisPorEmpresa) {
   const comAvanco = Object.entries(percentuaisPorEmpresa).filter(([, pct]) => Number(pct) > 0)
   if (comAvanco.length <= 1) return null
   return Object.fromEntries(comAvanco)
+}
+
+// --- Prévia do Baseline QUALISOLDA por categoria (item 5 do pedido de ---
+// --- ajuste: "mostre a massa realizada por categoria antes de gravar") ---
+
+const CATEGORIAS_BASELINE = [
+  { chave: 'tubulacao_carbono', titulo: 'Tubulação Carbono', bate: (i) => i.tipo === 'tubulacao' && i.material === 'carbono' },
+  { chave: 'tubulacao_inox', titulo: 'Tubulação Inox', bate: (i) => i.tipo === 'tubulacao' && i.material === 'inox' },
+  { chave: 'suportes', titulo: 'Suportes', bate: (i) => i.tipo === 'suporte' },
+  { chave: 'torres', titulo: 'Torres', bate: (i) => i.tipo === 'equipamento' && i.categoria_equipamento === 'torre' },
+  { chave: 'demais_equipamentos', titulo: 'Demais equipamentos', bate: (i) => i.tipo === 'equipamento' && i.categoria_equipamento === 'equipamento' },
+]
+
+function massaDaEtapaItem(item, etapa) {
+  if (item.tipo === 'equipamento') return etapa === 'montagem' ? item.massa_kg : 0
+  const peso = etapa === 'fabricacao' ? item.peso_fabricacao : item.peso_montagem
+  return item.massa_kg * (peso ?? 0)
+}
+
+/**
+ * Resumo por categoria de uma prévia de Baseline (ou de qualquer lista de
+ * linhas item/etapa/percentualConsiderado) — massa total e massa
+ * realizada, pra comparar com o % que o próprio memorial mostra no resumo
+ * ANTES de confirmar (ver item 5 do pedido: "investigue e corrija erro de
+ * escala, item que não casou ou etapa faltando"). Só itens CASADOS entram
+ * na massa realizada (itens não casados não têm item_id pra saber a massa
+ * nem a qual categoria pertencem).
+ */
+export function resumoBaselinePorCategoria(linhas, itensBase) {
+  const itensPorId = new Map(itensBase.map((i) => [i.id, i]))
+  const categorias = CATEGORIAS_BASELINE.map((c) => ({ ...c, massa: 0, realizado: 0 }))
+
+  for (const linha of linhas) {
+    if (!linha.itemId) continue
+    const item = itensPorId.get(linha.itemId)
+    if (!item) continue
+    const categoria = categorias.find((c) => c.bate(item))
+    if (!categoria) continue
+    const massaEtapa = massaDaEtapaItem(item, linha.etapa)
+    categoria.massa += massaEtapa
+    categoria.realizado += massaEtapa * ((linha.percentualConsiderado ?? 0) / 100)
+  }
+
+  return categorias.map((c) => ({
+    chave: c.chave,
+    titulo: c.titulo,
+    massa: c.massa,
+    realizado: c.realizado,
+    percentual: c.massa > 0 ? (c.realizado / c.massa) * 100 : null,
+  }))
 }

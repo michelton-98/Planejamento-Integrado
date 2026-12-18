@@ -1,5 +1,13 @@
 import { supabase } from './supabaseClient'
-import { PESO_ETAPA_PADRAO, empresasDaFase, faseTemBaseline, normalizarChave, percentualConsiderado } from './avintConfig'
+import {
+  ESCOPOS_QUALISOLDA,
+  PESO_ETAPA_PADRAO,
+  combinarMontagemComPintura,
+  empresasDaFase,
+  faseTemBaseline,
+  normalizarChave,
+  percentualConsiderado,
+} from './avintConfig'
 import { construirIndiceBase, casarItem, ehRegressao } from './avintRegras'
 
 // Camada de acesso a dados do módulo NOVO "Avanço Integrado" — tabelas
@@ -163,21 +171,27 @@ export async function fetchDadosIndicadoresFase(fase) {
     }
   }
 
-  let baselinePorItemEtapa = null
-  if (faseTemBaseline(fase)) {
-    const baselineEnvio = envios.find((e) => e.tipo_envio === 'baseline_qualisolda')
-    if (baselineEnvio) {
-      const itensBaseline = await fetchEnvioItens(baselineEnvio.id)
-      baselinePorItemEtapa = new Map()
-      for (const linha of itensBaseline) {
-        if (!linha.item_id) continue
-        if (!baselinePorItemEtapa.has(linha.item_id)) baselinePorItemEtapa.set(linha.item_id, new Map())
-        baselinePorItemEtapa.get(linha.item_id).set(linha.etapa, Number(linha.percentual_considerado) || 0)
-      }
+  // Baseline: AGORA pode haver vários envios ativos ao mesmo tempo (1 por
+  // escopo + data_referencia — ver migration 0032), formando um HISTÓRICO
+  // por escopo, não um valor único — mesmo padrão dos envios semanais por
+  // empresa (ver item 3 do pedido: "cada baseline vale a partir da sua
+  // data; pra datas anteriores, usa o anterior daquele escopo"). Devolve a
+  // lista crua de envios+itens; quem decide qual vale pra uma data é
+  // construirLinhasDoTempoBaseline (avintIndicadores.js), com a mesma
+  // lógica de "último <= data" já usada pros envios semanais.
+  const enviosBaseline = envios.filter((e) => e.tipo_envio === 'baseline_qualisolda')
+  const itensPorEnvioBaseline = new Map()
+  if (faseTemBaseline(fase) && enviosBaseline.length > 0) {
+    const idsBaseline = enviosBaseline.map((e) => e.id)
+    const { data, error } = await supabase.from('avint_envio_itens').select('*').in('envio_id', idsBaseline)
+    if (error) throw error
+    for (const linha of data ?? []) {
+      if (!itensPorEnvioBaseline.has(linha.envio_id)) itensPorEnvioBaseline.set(linha.envio_id, [])
+      itensPorEnvioBaseline.get(linha.envio_id).push(linha)
     }
   }
 
-  return { baseAtiva, envios: enviosSemanais, itensPorEnvio, baselinePorItemEtapa }
+  return { baseAtiva, envios: enviosSemanais, itensPorEnvio, enviosBaseline, itensPorEnvioBaseline }
 }
 
 // --- Alertas ------------------------------------------------------------
@@ -501,106 +515,104 @@ export async function excluirEnvio(envioId) {
   if (error) throw error
 }
 
-// --- Baseline QUALISOLDA (item 1.6/2) -------------------------------------
+// --- Baseline QUALISOLDA (item 1.6/2 do prompt original; por escopo ver
+//     item 1 do pedido de ajuste — migration 0032) --------------------------
 
-// Escopos do módulo ANTIGO (ver avancoIntegradoConfig.js) que compõem o
-// baseline da QUALISOLDA — lemos as tabelas antigas (avanco_arquivos +
-// avanco_itens_tubulacao/avanco_itens_equipamento), NUNCA escrevemos nelas.
-const ESCOPOS_QUALISOLDA_ANTIGOS = ['Interligação de Carbono', 'Interligação de Inox e Equipamentos']
-
-/** Datas de referência disponíveis nos envios antigos da QUALISOLDA — pro seletor da aba Input (Baseline QUALISOLDA). */
-export async function fetchDatasQualisoldaAntigas() {
-  const { data, error } = await supabase
-    .from('avanco_arquivos')
-    .select('data_referencia')
-    .eq('empresa', 'QUALISOLDA')
-    .order('data_referencia', { ascending: false })
+/** Datas de referência disponíveis nos envios antigos da QUALISOLDA (módulo antigo) PARA UM escopo — pro seletor da aba Input (Baseline QUALISOLDA → "Importar das tabelas antigas"). */
+export async function fetchDatasQualisoldaAntigas(escopo) {
+  const escopoAntigo = ESCOPOS_QUALISOLDA.find((e) => e.chave === escopo)?.escopoAntigo
+  let query = supabase.from('avanco_arquivos').select('data_referencia').eq('empresa', 'QUALISOLDA').order('data_referencia', { ascending: false })
+  if (escopoAntigo) query = query.eq('escopo', escopoAntigo)
+  const { data, error } = await query
   if (error) throw error
   return [...new Set((data ?? []).map((d) => d.data_referencia))]
 }
 
-function etapaPercentualSuporte(pct) {
-  // Mesma proporção 30/65/5 já usada no parser antigo (ver
-  // qualisoldaXlsxParse.js) — reconstituída aqui a partir dos 3 % já
-  // gravados nas tabelas antigas.
-  const fab = Number(pct.percentual_fabricacao) || 0
-  const mont = Number(pct.percentual_montagem) || 0
-  const pint = Number(pct.percentual_pintura) || 0
-  return { fabricacao: fab, montagem: (mont * 0.65 + pint * 0.05) / 0.7 }
-}
-
 /**
- * Monta o baseline QUALISOLDA a partir do ÚLTIMO envio antigo de cada
- * escopo (Carbono / Inox e Equipamentos) com data ≤ `dataReferencia` —
- * ver item 1.6/2 do prompt original ("importar do último envio da
- * QUALISOLDA já gravado"). Casa cada item antigo com a base de massas
- * ATIVA da Fase I pela chave normalizada (mesmo casarItem de
- * avintRegras.js) e aplica a regra dos 80% nos equipamentos.
+ * Monta o baseline QUALISOLDA de UM escopo a partir do ÚLTIMO envio antigo
+ * daquele escopo com data ≤ `dataReferencia` — ver item 1.6/2 do prompt
+ * original ("importar do último envio da QUALISOLDA já gravado") e item 1
+ * do pedido de ajuste (1 escopo por vez, cada um com sua própria data).
+ * Casa cada item antigo com a base de massas ATIVA da Fase I pela chave
+ * normalizada (mesmo casarItem de avintRegras.js) e aplica a regra dos 80%
+ * nos equipamentos. Devolve também `dataReferenciaReal` (a data do arquivo
+ * antigo encontrado, que pode ser ANTERIOR à `dataReferencia` pedida — é
+ * essa data real que deve ser gravada em avint_envios, não o corte
+ * escolhido na tela).
  */
-export async function montarBaselineQualisolda(dataReferencia, baseItens) {
-  const indiceBase = construirIndiceBase(
-    baseItens.map((i) => ({ id: i.id, nome: i.nome, tipo: i.tipo })),
-  )
+export async function montarBaselineQualisolda(escopo, dataReferencia, baseItens) {
+  const escopoAntigo = ESCOPOS_QUALISOLDA.find((e) => e.chave === escopo)?.escopoAntigo
+  if (!escopoAntigo) throw new Error(`Escopo desconhecido: "${escopo}".`)
+
+  const indiceBase = construirIndiceBase(baseItens.map((i) => ({ id: i.id, nome: i.nome, tipo: i.tipo })))
+  const usoPorChave = new Map()
+
+  const { data: arquivo } = await supabase
+    .from('avanco_arquivos')
+    .select('id, data_referencia')
+    .eq('empresa', 'QUALISOLDA')
+    .eq('escopo', escopoAntigo)
+    .lte('data_referencia', dataReferencia)
+    .order('data_referencia', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  if (!arquivo) return { linhas: [], dataReferenciaReal: null }
 
   const linhas = []
-  for (const escopo of ESCOPOS_QUALISOLDA_ANTIGOS) {
-    const { data: arquivo } = await supabase
-      .from('avanco_arquivos')
-      .select('id, data_referencia')
-      .eq('empresa', 'QUALISOLDA')
-      .eq('escopo', escopo)
-      .lte('data_referencia', dataReferencia)
-      .order('data_referencia', { ascending: false })
-      .limit(1)
-      .maybeSingle()
-    if (!arquivo) continue
-
-    const { data: itensTubulacao } = await supabase.from('avanco_itens_tubulacao').select('*').eq('arquivo_id', arquivo.id)
-    for (const item of itensTubulacao ?? []) {
-      const nome = item.isometrico
-      const tipo = item.tipo_registro === 'suporte_resumo' ? 'suporte' : 'tubulacao'
-      const encontrado = casarItem(indiceBase, nome, tipo)
-      if (item.tipo_registro === 'suporte_resumo') {
-        const { fabricacao, montagem } = etapaPercentualSuporte(item)
-        linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'fabricacao', percentualReportado: fabricacao })
-        linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'montagem', percentualReportado: montagem })
-      } else {
-        linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'fabricacao', percentualReportado: Number(item.percentual_fabricacao) || 0 })
-        linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'montagem', percentualReportado: Number(item.percentual_montagem) || 0 })
-      }
-    }
-
-    const { data: itensEquip } = await supabase.from('avanco_itens_equipamento').select('*').eq('arquivo_id', arquivo.id)
-    for (const item of itensEquip ?? []) {
-      const encontrado = casarItem(indiceBase, item.tag, 'equipamento')
-      linhas.push({
-        itemId: encontrado?.id ?? null,
-        nomeOriginal: item.tag,
-        tipo: 'equipamento',
-        etapa: 'montagem',
-        percentualReportado: Number(item.percentual_total) || 0,
-      })
+  const { data: itensTubulacao } = await supabase.from('avanco_itens_tubulacao').select('*').eq('arquivo_id', arquivo.id)
+  for (const item of itensTubulacao ?? []) {
+    const nome = item.isometrico
+    const tipo = item.tipo_registro === 'suporte_resumo' ? 'suporte' : 'tubulacao'
+    const encontrado = casarItem(indiceBase, nome, tipo, usoPorChave)
+    if (item.tipo_registro === 'suporte_resumo') {
+      const montagem = combinarMontagemComPintura(Number(item.percentual_montagem) || 0, Number(item.percentual_pintura) || 0)
+      linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'fabricacao', percentualReportado: Number(item.percentual_fabricacao) || 0 })
+      linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'montagem', percentualReportado: montagem })
+    } else {
+      linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'fabricacao', percentualReportado: Number(item.percentual_fabricacao) || 0 })
+      linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'montagem', percentualReportado: Number(item.percentual_montagem) || 0 })
     }
   }
 
-  return linhas.map((l) => ({
-    ...l,
-    percentualConsiderado: percentualConsiderado(l.tipo, l.percentualReportado),
-  }))
+  const { data: itensEquip } = await supabase.from('avanco_itens_equipamento').select('*').eq('arquivo_id', arquivo.id)
+  for (const item of itensEquip ?? []) {
+    const encontrado = casarItem(indiceBase, item.tag, 'equipamento', usoPorChave)
+    linhas.push({
+      itemId: encontrado?.id ?? null,
+      nomeOriginal: item.tag,
+      tipo: 'equipamento',
+      etapa: 'montagem',
+      percentualReportado: Number(item.percentual_total) || 0,
+    })
+  }
+
+  return {
+    linhas: linhas.map((l) => ({ ...l, percentualConsiderado: percentualConsiderado(l.tipo, l.percentualReportado) })),
+    dataReferenciaReal: arquivo.data_referencia,
+  }
 }
 
-export async function confirmarBaselineQualisolda({ fase, dataReferencia, linhas, usuario, nomeArquivo }) {
+/**
+ * Grava o Baseline QUALISOLDA de UM escopo — reenvio da MESMA data do
+ * MESMO escopo substitui (soft-delete, mesmo padrão de
+ * confirmarEnvioSemanal); data DIFERENTE do mesmo escopo é só mais um
+ * ponto no histórico daquele escopo (ver migration 0032/item 3 do pedido
+ * de ajuste: "cada baseline vale a partir da sua data de referência").
+ */
+export async function confirmarBaselineQualisolda({ fase, escopo, dataReferencia, linhas, usuario, nomeArquivo }) {
   const { data: existente } = await supabase
     .from('avint_envios')
     .select('id')
     .eq('fase', fase)
     .eq('tipo_envio', 'baseline_qualisolda')
+    .eq('escopo', escopo)
+    .eq('data_referencia', dataReferencia)
     .eq('ativo', true)
     .maybeSingle()
 
   // Mesma correção de confirmarEnvioSemanal: desativa o baseline existente
-  // ANTES de inserir o novo (unique index parcial por fase só permite 1
-  // baseline ativo).
+  // (mesmo escopo+data) ANTES de inserir o novo (unique index parcial só
+  // permite 1 ativo por fase+escopo+data_referencia).
   if (existente) {
     await supabase.from('avint_envios').update({ ativo: false }).eq('id', existente.id)
   }
@@ -611,9 +623,10 @@ export async function confirmarBaselineQualisolda({ fase, dataReferencia, linhas
     .insert({
       fase,
       tipo_envio: 'baseline_qualisolda',
+      escopo,
       empresa: 'QUALISOLDA',
       data_referencia: dataReferencia,
-      nome_arquivo: nomeArquivo ?? `Baseline QUALISOLDA (dados de ${dataReferencia})`,
+      nome_arquivo: nomeArquivo ?? `Baseline QUALISOLDA — ${ESCOPOS_QUALISOLDA.find((e) => e.chave === escopo)?.titulo ?? escopo} (${dataReferencia})`,
       itens_lidos: linhas.length,
       itens_casados: casados,
       itens_nao_casados: linhas.length - casados,
