@@ -14,11 +14,7 @@ import Cadastro from './pages/Cadastro'
 import AguardandoAprovacao from './pages/AguardandoAprovacao'
 import Input from './pages/Input'
 import Validacoes from './pages/Validacoes'
-// Avanço Integrado removido da navegação (ver src/lib/ferramentas.jsx) —
-// rotas comentadas logo abaixo; componentes/dados continuam intactos.
-// import AvancoIntegrado from './pages/AvancoIntegrado'
-// import DestilariaFase1 from './pages/avanco/DestilariaFase1'
-// import DestilariaFase2 from './pages/avanco/DestilariaFase2'
+import AvancoIntegrado from './pages/AvancoIntegrado'
 import Histograma from './pages/Histograma'
 import Comissionamento from './pages/Comissionamento'
 import ComissionamentoSetor from './pages/comissionamento/ComissionamentoSetor'
@@ -127,10 +123,7 @@ function App() {
                 </AppLayout>
               }
             />
-            {/* Rotas do Avanço Integrado removidas da navegação (ver
-                src/lib/ferramentas.jsx) — descomentar aqui e lá, junto com
-                os imports acima, pra reverter. */}
-            {/* <Route
+            <Route
               path="/avanco-integrado"
               element={
                 <AppLayout>
@@ -140,26 +133,6 @@ function App() {
                 </AppLayout>
               }
             />
-            <Route
-              path="/avanco-integrado/destilaria-fase-1"
-              element={
-                <AppLayout>
-                  <ProtectedRoute ferramenta="avanco_integrado">
-                    <DestilariaFase1 />
-                  </ProtectedRoute>
-                </AppLayout>
-              }
-            />
-            <Route
-              path="/avanco-integrado/destilaria-fase-2"
-              element={
-                <AppLayout>
-                  <ProtectedRoute ferramenta="avanco_integrado">
-                    <DestilariaFase2 />
-                  </ProtectedRoute>
-                </AppLayout>
-              }
-            /> */}
             <Route
               path="/comissionamento"
               element={

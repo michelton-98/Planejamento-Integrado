@@ -6,10 +6,9 @@ import {
 } from './dashboardData'
 import { fetchObrasEscopos } from './obrasEscoposData'
 import { supabase } from './supabaseClient'
-// Avanço Integrado removido da navegação (ver bloco comentado abaixo) — os
-// imports que só ele usava ficam comentados junto, pra reativar junto se
-// precisar: import { AVANCO_CONFIG, FASES_AVANCO } from './avancoIntegradoConfig'
-// import { calcularAvancoPorEmpresa, fetchAvancoArquivos } from './avancoIntegradoData'
+import { FASES_AVINT, quartaMaisRecente } from './avintConfig'
+import { fetchAlertas, fetchDadosIndicadoresFase } from './avintData'
+import { calcularSnapshot, construirLinhasDoTempo } from './avintIndicadores'
 import {
   agruparSemanaisPorEscopo,
   contarFinalizadasSemanaMaisRecente,
@@ -73,47 +72,36 @@ async function estatisticasValidacoes() {
   }
 }
 
-// Resumo do card "Avanço Integrado" — comentado junto com a entrada em
-// FERRAMENTAS (ver abaixo); descomentar os dois junto com os imports no
-// topo do arquivo pra reverter a remoção da navegação.
-// async function estatisticasAvancoIntegrado() {
-//   const fase = FASES_AVANCO[0].chave
-//   const arquivos = await fetchAvancoArquivos(fase)
-//
-//   const indicadoresCobertura = Object.entries(AVANCO_CONFIG[fase] ?? {}).flatMap(([disciplina, config]) =>
-//     Object.entries(config.empresas ?? {})
-//       .filter(([, configEmpresa]) => configEmpresa.tipoInput !== 'xml_ms_project')
-//       .flatMap(([empresa, configEmpresa]) =>
-//         calcularAvancoPorEmpresa(
-//           arquivos.filter((arquivo) => arquivo.disciplina === disciplina),
-//           { [empresa]: configEmpresa.escopos },
-//         ),
-//       ),
-//   )
-//   const comDados = indicadoresCobertura.filter((indicador) => indicador.dataReferencia)
-//   const coberturaMedia = comDados.length
-//     ? Math.round(comDados.reduce((soma, indicador) => soma + indicador.percentual, 0) / comDados.length)
-//     : 0
-//
-//   const maisRecenteFortys = arquivos
-//     .filter((arquivo) => arquivo.empresa === 'FORTYS')
-//     .reduce((maisRecente, atual) => (!maisRecente || atual.data_referencia > maisRecente.data_referencia ? atual : maisRecente), null)
-//
-//   const barras = []
-//   if (comDados.length) barras.push({ rotulo: 'Cobertura média de envio', percentual: coberturaMedia, cor: '#7c3aed' })
-//   if (maisRecenteFortys?.percentual_executado_geral != null) {
-//     barras.push({
-//       rotulo: 'Execução FORTYS (cronograma)',
-//       percentual: Math.round(maisRecenteFortys.percentual_executado_geral),
-//       cor: '#7c3aed',
-//     })
-//   }
-//
-//   return {
-//     colunas: [{ valor: arquivos.length, rotulo: 'Arquivos enviados' }],
-//     barras,
-//   }
-// }
+// Resumo do card "Avanço Integrado" (módulo NOVO — ver src/lib/avint*.js):
+// % geral combinado (Fase I + Fase II) na quarta-feira mais recente + total
+// de alertas em aberto nas 2 fases.
+async function estatisticasAvancoIntegrado() {
+  const dataRef = quartaMaisRecente()
+
+  let previstoTotal = 0
+  let realizadoTotal = 0
+  let alertasAbertos = 0
+
+  for (const fase of FASES_AVINT) {
+    const [dados, alertas] = await Promise.all([fetchDadosIndicadoresFase(fase.chave), fetchAlertas(fase.chave, { status: 'aberto' })])
+    alertasAbertos += alertas.length
+    if (!dados.baseAtiva) continue
+    const linhasDoTempo = construirLinhasDoTempo(dados)
+    const snapshot = calcularSnapshot({ itens: dados.baseAtiva.itens, linhasDoTempo, baselinePorItemEtapa: dados.baselinePorItemEtapa }, dataRef)
+    previstoTotal += snapshot.previstoTotal
+    realizadoTotal += snapshot.realizadoTotal
+  }
+
+  const percentualGeral = previstoTotal > 0 ? Math.round((realizadoTotal / previstoTotal) * 100) : 0
+
+  return {
+    colunas: [
+      { valor: `${percentualGeral}%`, rotulo: 'Avanço geral' },
+      { valor: alertasAbertos, rotulo: 'Alertas em aberto' },
+    ],
+    barras: previstoTotal > 0 ? [{ rotulo: 'Avanço geral (Destilarias)', percentual: percentualGeral, cor: '#7c3aed' }] : [],
+  }
+}
 
 // Resumo do card "Histograma": Previsto/Realizado + barra de Índice de
 // Aderência Geral da data de referência mais recente cadastrada (mesmos
@@ -198,31 +186,30 @@ export const FERRAMENTAS = [
       </svg>
     ),
   },
-  // Card "Avanço Integrado" removido da navegação a pedido — migrations,
-  // tabelas, dados e os componentes React do módulo (FORTYS, QUALISOLDA,
-  // Gestão Visual) continuam intactos, só inacessíveis pela interface (ver
-  // também as rotas comentadas em App.jsx). Pra reverter: descomentar este
-  // bloco, a função estatisticasAvancoIntegrado e os imports no topo deste
-  // arquivo, e as rotas em App.jsx.
-  // {
-  //   chave: 'avanco_integrado',
-  //   titulo: 'Avanço Integrado',
-  //   categoria: 'Obras · Avanço físico',
-  //   descricao: 'Envio de arquivos de avanço por disciplina/empresa e indicadores de cobertura, por fase da planta.',
-  //   href: '/avanco-integrado',
-  //   corFaixa: '#7c3aed',
-  //   somenteAdmin: false,
-  //   carregarEstatisticas: estatisticasAvancoIntegrado,
-  //   icone: (
-  //     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" className="h-6 w-6">
-  //       <path
-  //         strokeLinecap="round"
-  //         strokeLinejoin="round"
-  //         d="M3.75 19.5h16.5M6.75 19.5v-6M11.25 19.5v-9.75M15.75 19.5V6M20.25 19.5V9.75"
-  //       />
-  //     </svg>
-  //   ),
-  // },
+  {
+    // Módulo NOVO (ver src/lib/avint*.js) — Fase I (RGE/GSE/SB END, com
+    // baseline herdado da QUALISOLDA) e Fase II (GLM/SB END). O módulo
+    // ANTIGO (FORTYS/QUALISOLDA/Gestão Visual) usava esta mesma chave;
+    // suas tabelas/componentes continuam intactos (ver
+    // src/pages/AvancoIntegradoAntigo.jsx), só fora da navegação.
+    chave: 'avanco_integrado',
+    titulo: 'Avanço Integrado',
+    categoria: 'Obras · Avanço físico',
+    descricao: 'Avanço físico por massa (kg) de tubulação, suportes e equipamentos — Destilaria Fase I e Fase II.',
+    href: '/avanco-integrado',
+    corFaixa: '#7c3aed',
+    somenteAdmin: false,
+    carregarEstatisticas: estatisticasAvancoIntegrado,
+    icone: (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" className="h-6 w-6">
+        <path
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          d="M3.75 19.5h16.5M6.75 19.5v-6M11.25 19.5v-9.75M15.75 19.5V6M20.25 19.5V9.75"
+        />
+      </svg>
+    ),
+  },
   {
     chave: 'histograma',
     titulo: 'Histograma',
@@ -347,4 +334,17 @@ export function temAcessoFerramenta(profile, chave) {
  */
 export function podeImportarRdos(profile) {
   return Boolean(profile?.is_admin || profile?.pode_importar_rdos)
+}
+
+/**
+ * `true` se `profile` pode usar a aba "Input" do módulo "Avanço Integrado"
+ * (base de massas, baseline QUALISOLDA, avanços semanais, tratativa de
+ * alertas) — mesmo mecanismo/padrão restrito de podeImportarRdos (migration
+ * 0030): só admins têm acesso automático; usuário comum só entra com
+ * `pode_gerenciar_avanco_integrado = true`, ligado pela conta master em
+ * "Personalizar Acesso". Visão Geral/Fluxos do mesmo módulo não passam por
+ * aqui — só exigem temAcessoFerramenta('avanco_integrado').
+ */
+export function podeGerenciarAvancoIntegrado(profile) {
+  return Boolean(profile?.is_admin || profile?.pode_gerenciar_avanco_integrado)
 }

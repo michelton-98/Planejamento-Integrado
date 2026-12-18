@@ -1,0 +1,610 @@
+import { supabase } from './supabaseClient'
+import { empresasDaFase, faseTemBaseline, normalizarChave, percentualConsiderado } from './avintConfig'
+import { construirIndiceBase, casarItem, ehRegressao } from './avintRegras'
+
+// Camada de acesso a dados do módulo NOVO "Avanço Integrado" — tabelas
+// avint_* (migration 0030). Independente das tabelas do módulo antigo
+// (avanco_*), exceto fetchUltimosEnviosQualisoldaAntigos, que LÊ (nunca
+// escreve) os dados antigos da QUALISOLDA pra montar o baseline da Fase I
+// (ver item 1.6 do prompt original).
+
+function usuarioAtual(usuario) {
+  return {
+    enviado_por: usuario?.id ?? null,
+    enviado_por_nome: usuario?.nome ?? usuario?.email ?? null,
+    enviado_por_email: usuario?.email ?? null,
+  }
+}
+
+// --- Base de massas -------------------------------------------------------
+
+export async function fetchBaseAtiva(fase) {
+  const { data: base, error: erroBase } = await supabase
+    .from('avint_bases_massas')
+    .select('*')
+    .eq('fase', fase)
+    .eq('ativa', true)
+    .maybeSingle()
+  if (erroBase) throw erroBase
+  if (!base) return null
+
+  const { data: itens, error: erroItens } = await supabase.from('avint_itens').select('*').eq('base_id', base.id)
+  if (erroItens) throw erroItens
+  // Peso de etapa (Fabricação/Montagem) vive no cabeçalho da revisão (ver
+  // avint_bases_massas) — anexado em cada item aqui pra avintIndicadores.js
+  // não precisar carregar o cabeçalho junto toda vez que calcula massa de
+  // etapa (ver massaDaEtapa).
+  const itensComPeso = (itens ?? []).map((item) => ({
+    ...item,
+    peso_fabricacao: base.peso_fabricacao,
+    peso_montagem: base.peso_montagem,
+  }))
+  return { base, itens: itensComPeso }
+}
+
+export async function fetchBasesHistorico(fase) {
+  const { data, error } = await supabase
+    .from('avint_bases_massas')
+    .select('*')
+    .eq('fase', fase)
+    .order('revisao', { ascending: false })
+  if (error) throw error
+  return data ?? []
+}
+
+const TAMANHO_LOTE_INSERT = 500
+
+async function inserirEmLotes(tabela, linhas) {
+  for (let i = 0; i < linhas.length; i += TAMANHO_LOTE_INSERT) {
+    const lote = linhas.slice(i, i + TAMANHO_LOTE_INSERT)
+    const { error } = await supabase.from(tabela).insert(lote)
+    if (error) throw error
+  }
+}
+
+function totaisPorCategoria(itens) {
+  const totais = { tubulacao: 0, suporte: 0, equipamento: 0, geral: 0 }
+  for (const item of itens) {
+    totais[item.tipo] = (totais[item.tipo] ?? 0) + item.massaKg
+    totais.geral += item.massaKg
+  }
+  return totais
+}
+
+/**
+ * Grava uma revisão NOVA da base de massas da fase (ver item 1.5/5 do
+ * prompt original): desativa a revisão anterior (sem apagar — o histórico
+ * de avanços referencia avint_itens.id da revisão em que foi gravado) e
+ * insere os itens extraídos (ver avintMcSbendParse.js/avintMcQualisoldaParse.js).
+ */
+export async function importarBaseMassas({ fase, origem, pesoFabricacao, pesoMontagem, itens, usuario }) {
+  const { data: atual, error: erroAtual } = await supabase
+    .from('avint_bases_massas')
+    .select('revisao')
+    .eq('fase', fase)
+    .order('revisao', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  if (erroAtual) throw erroAtual
+  const proximaRevisao = (atual?.revisao ?? 0) + 1
+
+  await supabase.from('avint_bases_massas').update({ ativa: false }).eq('fase', fase).eq('ativa', true)
+
+  const { data: novaBase, error: erroInsert } = await supabase
+    .from('avint_bases_massas')
+    .insert({
+      fase,
+      revisao: proximaRevisao,
+      origem,
+      peso_fabricacao: pesoFabricacao,
+      peso_montagem: pesoMontagem,
+      ativa: true,
+      importado_por: usuario?.id ?? null,
+      importado_por_nome: usuario?.nome ?? usuario?.email ?? null,
+      importado_por_email: usuario?.email ?? null,
+      totais: totaisPorCategoria(itens),
+    })
+    .select()
+    .single()
+  if (erroInsert) throw erroInsert
+
+  const linhasItens = itens.map((item) => ({
+    base_id: novaBase.id,
+    fase,
+    chave_normalizada: normalizarChave(item.nome, item.tipo),
+    nome: item.nome,
+    tipo: item.tipo,
+    material: item.material ?? null,
+    diametro: item.diametro ?? null,
+    faixa: item.faixa ?? null,
+    categoria_equipamento: item.categoriaEquipamento ?? null,
+    grupo_sistema: item.grupoSistema ?? null,
+    massa_kg: item.massaKg,
+  }))
+  await inserirEmLotes('avint_itens', linhasItens)
+
+  return novaBase
+}
+
+// --- Envios semanais --------------------------------------------------
+
+export async function fetchEnvios(fase, { empresa, ativo = true } = {}) {
+  let query = supabase.from('avint_envios').select('*').eq('fase', fase).order('data_referencia', { ascending: false })
+  if (empresa) query = query.eq('empresa', empresa)
+  if (ativo !== null) query = query.eq('ativo', ativo)
+  const { data, error } = await query
+  if (error) throw error
+  return data ?? []
+}
+
+export async function fetchEnvioItens(envioId) {
+  const { data, error } = await supabase.from('avint_envio_itens').select('*').eq('envio_id', envioId)
+  if (error) throw error
+  return data ?? []
+}
+
+/** Todos os envios ativos (semanais) de uma fase + os itens de cada um — base pra Visão Geral/Fluxos (ver avintIndicadores.js). */
+export async function fetchDadosIndicadoresFase(fase) {
+  const baseAtiva = await fetchBaseAtiva(fase)
+  const envios = await fetchEnvios(fase, { ativo: true })
+  const enviosSemanais = envios.filter((e) => e.tipo_envio === 'semanal')
+
+  const idsEnvios = enviosSemanais.map((e) => e.id)
+  const itensPorEnvio = new Map()
+  if (idsEnvios.length > 0) {
+    const { data, error } = await supabase.from('avint_envio_itens').select('*').in('envio_id', idsEnvios)
+    if (error) throw error
+    for (const linha of data ?? []) {
+      if (!itensPorEnvio.has(linha.envio_id)) itensPorEnvio.set(linha.envio_id, [])
+      itensPorEnvio.get(linha.envio_id).push(linha)
+    }
+  }
+
+  let baselinePorItemEtapa = null
+  if (faseTemBaseline(fase)) {
+    const baselineEnvio = envios.find((e) => e.tipo_envio === 'baseline_qualisolda')
+    if (baselineEnvio) {
+      const itensBaseline = await fetchEnvioItens(baselineEnvio.id)
+      baselinePorItemEtapa = new Map()
+      for (const linha of itensBaseline) {
+        if (!linha.item_id) continue
+        if (!baselinePorItemEtapa.has(linha.item_id)) baselinePorItemEtapa.set(linha.item_id, new Map())
+        baselinePorItemEtapa.get(linha.item_id).set(linha.etapa, Number(linha.percentual_considerado) || 0)
+      }
+    }
+  }
+
+  return { baseAtiva, envios: enviosSemanais, itensPorEnvio, baselinePorItemEtapa }
+}
+
+// --- Alertas ------------------------------------------------------------
+
+async function criarAlerta(alerta) {
+  const { error } = await supabase.from('avint_alertas').insert(alerta)
+  if (error) throw error
+}
+
+/**
+ * Gera os alertas do item 1.7 (exceto SEM ENVIO, feito à parte em
+ * verificarAlertasSemEnvio) pra um envio recém-confirmado: FORA DE ESCOPO
+ * e NÃO ENCONTRADO vêm direto das linhas processadas (ver
+ * processarLinhasEnvio); MULTI-EMPRESA e REGRESSÃO precisam comparar com
+ * os outros envios ativos da mesma fase/data.
+ */
+async function gerarAlertasDoEnvio({ envio, linhas, fase }) {
+  const linhasForaDeEscopo = linhas.filter((l) => l.foraDeEscopo)
+  if (linhasForaDeEscopo.length > 0) {
+    await criarAlerta({
+      fase,
+      tipo: 'fora_escopo',
+      data_referencia: envio.data_referencia,
+      envio_id: envio.id,
+      titulo: `${envio.empresa} reportou avanço fora do escopo esperado`,
+      descricao: `${linhasForaDeEscopo.length} item(ns) de material/categoria que não é da empresa.`,
+      detalhes: { itens: linhasForaDeEscopo.slice(0, 50).map((l) => ({ nome: l.itemNomeBruto, material: l.material, tipo: l.tipo })) },
+    })
+  }
+
+  const linhasNaoCasadas = linhas.filter((l) => !l.casado)
+  if (linhasNaoCasadas.length > 0) {
+    await criarAlerta({
+      fase,
+      tipo: 'nao_encontrado',
+      data_referencia: envio.data_referencia,
+      envio_id: envio.id,
+      titulo: `${linhasNaoCasadas.length} item(ns) de ${envio.empresa} não encontrados na base de massas`,
+      descricao: 'Itens lidos do arquivo que não casaram com nenhum item da base de massas ativa.',
+      detalhes: { itens: linhasNaoCasadas.slice(0, 100).map((l) => l.itemNomeBruto) },
+    })
+  }
+
+  // MULTI-EMPRESA/REGRESSÃO: busca o estado mais recente (<= data deste
+  // envio) de CADA outra empresa da fase, pra cada item+etapa que este
+  // envio tocou.
+  const { data: outrosEnvios, error } = await supabase
+    .from('avint_envios')
+    .select('id, empresa, data_referencia')
+    .eq('fase', fase)
+    .eq('tipo_envio', 'semanal')
+    .eq('ativo', true)
+    .neq('id', envio.id)
+    .lte('data_referencia', envio.data_referencia)
+  if (error) throw error
+
+  const idsOutros = outrosEnvios.map((e) => e.id)
+  let itensOutros = []
+  if (idsOutros.length > 0) {
+    const { data, error: erroItens } = await supabase
+      .from('avint_envio_itens')
+      .select('envio_id, item_id, etapa, percentual_considerado')
+      .in('envio_id', idsOutros)
+      .not('item_id', 'is', null)
+    if (erroItens) throw erroItens
+    itensOutros = data ?? []
+  }
+  const envioPorId = new Map(outrosEnvios.map((e) => [e.id, e]))
+
+  // último (maior data) registro de cada (empresa, item, etapa) entre os
+  // "outros" envios — usa o envio mais recente de cada empresa, como pede
+  // o item 1.7a.
+  const ultimoPorEmpresaItemEtapa = new Map()
+  for (const linha of itensOutros) {
+    const envioRef = envioPorId.get(linha.envio_id)
+    if (!envioRef) continue
+    const chave = `${envioRef.empresa}|${linha.item_id}|${linha.etapa}`
+    const atual = ultimoPorEmpresaItemEtapa.get(chave)
+    if (!atual || envioRef.data_referencia > atual.data_referencia) {
+      ultimoPorEmpresaItemEtapa.set(chave, { data_referencia: envioRef.data_referencia, percentual: Number(linha.percentual_considerado) || 0, empresa: envioRef.empresa })
+    }
+  }
+
+  // Última ocorrência DESTE envio pra cada (item, etapa) — se o arquivo
+  // trouxer a mesma line mais de uma vez (ex.: GSE/SB END na Fase I, ver
+  // item 1.7a), usa a última lida.
+  const desteEnvioPorItemEtapa = new Map()
+  for (const linha of linhas) {
+    if (!linha.itemId) continue
+    desteEnvioPorItemEtapa.set(`${linha.itemId}|${linha.etapa}`, linha)
+  }
+
+  for (const [chaveItemEtapa, linha] of desteEnvioPorItemEtapa) {
+    const [itemId, etapa] = chaveItemEtapa.split('|')
+
+    // REGRESSÃO: compara com o envio anterior desta MESMA empresa (maior
+    // data < data deste envio).
+    const { data: envioAnteriorMesmaEmpresa } = await supabase
+      .from('avint_envios')
+      .select('id, data_referencia')
+      .eq('fase', fase)
+      .eq('empresa', envio.empresa)
+      .eq('tipo_envio', 'semanal')
+      .eq('ativo', true)
+      .lt('data_referencia', envio.data_referencia)
+      .order('data_referencia', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+    if (envioAnteriorMesmaEmpresa) {
+      const { data: itemAnterior } = await supabase
+        .from('avint_envio_itens')
+        .select('percentual_considerado')
+        .eq('envio_id', envioAnteriorMesmaEmpresa.id)
+        .eq('item_id', itemId)
+        .eq('etapa', etapa)
+        .maybeSingle()
+      if (itemAnterior && ehRegressao(linha.percentualConsiderado, Number(itemAnterior.percentual_considerado))) {
+        await criarAlerta({
+          fase,
+          tipo: 'regressao',
+          data_referencia: envio.data_referencia,
+          envio_id: envio.id,
+          item_chave: linha.itemChaveBruta,
+          titulo: `Regressão em "${linha.itemNomeBruto}" (${envio.empresa})`,
+          descricao: `${itemAnterior.percentual_considerado}% no envio anterior → ${linha.percentualConsiderado.toFixed(1)}% agora.`,
+          detalhes: { anterior: Number(itemAnterior.percentual_considerado), atual: linha.percentualConsiderado },
+        })
+      }
+    }
+
+    // MULTI-EMPRESA: outras empresas com avanço > 0 no mesmo item/etapa.
+    const outrasComAvanco = [...ultimoPorEmpresaItemEtapa.entries()]
+      .filter(([chave]) => {
+        const [, chaveItemId, chaveEtapa] = chave.split('|')
+        return chaveItemId === itemId && chaveEtapa === etapa
+      })
+      .map(([, v]) => v)
+      .filter((v) => v.percentual > 0)
+    if (outrasComAvanco.length > 0 && linha.percentualConsiderado > 0) {
+      await criarAlerta({
+        fase,
+        tipo: 'multi_empresa',
+        data_referencia: envio.data_referencia,
+        envio_id: envio.id,
+        item_chave: linha.itemChaveBruta,
+        titulo: `Mais de uma empresa reportando "${linha.itemNomeBruto}"`,
+        descricao: `${envio.empresa}: ${linha.percentualConsiderado.toFixed(1)}% · ${outrasComAvanco.map((o) => `${o.empresa}: ${o.percentual.toFixed(1)}%`).join(' · ')}`,
+        detalhes: { empresas: [{ empresa: envio.empresa, percentual: linha.percentualConsiderado }, ...outrasComAvanco] },
+      })
+    }
+  }
+}
+
+/** SEM ENVIO (item 1.7e): empresas esperadas da fase sem nenhum envio ativo exatamente nesta data_referencia. */
+export async function verificarAlertasSemEnvio(fase, dataReferencia) {
+  const esperadas = empresasDaFase(fase)
+  const { data, error } = await supabase
+    .from('avint_envios')
+    .select('empresa')
+    .eq('fase', fase)
+    .eq('tipo_envio', 'semanal')
+    .eq('ativo', true)
+    .eq('data_referencia', dataReferencia)
+  if (error) throw error
+  const enviaram = new Set((data ?? []).map((e) => e.empresa))
+  const faltantes = esperadas.filter((empresa) => !enviaram.has(empresa))
+  for (const empresa of faltantes) {
+    const { data: existente } = await supabase
+      .from('avint_alertas')
+      .select('id')
+      .eq('fase', fase)
+      .eq('tipo', 'sem_envio')
+      .eq('data_referencia', dataReferencia)
+      .eq('item_chave', empresa)
+      .maybeSingle()
+    if (existente) continue
+    await criarAlerta({
+      fase,
+      tipo: 'sem_envio',
+      data_referencia: dataReferencia,
+      item_chave: empresa,
+      titulo: `${empresa} sem envio em ${dataReferencia.split('-').reverse().join('/')}`,
+      descricao: 'Empresa esperada para esta fase sem envio semanal na data de referência selecionada.',
+    })
+  }
+}
+
+export async function fetchAlertas(fase, { status } = {}) {
+  let query = supabase.from('avint_alertas').select('*').eq('fase', fase).order('criado_em', { ascending: false })
+  if (status) query = query.eq('status', status)
+  const { data, error } = await query
+  if (error) throw error
+  return data ?? []
+}
+
+export async function tratarAlerta(alertaId, observacao, usuario) {
+  const { error } = await supabase
+    .from('avint_alertas')
+    .update({
+      status: 'tratado',
+      observacao_tratativa: observacao,
+      tratado_por: usuario?.id ?? null,
+      tratado_por_nome: usuario?.nome ?? usuario?.email ?? null,
+      tratado_em: new Date().toISOString(),
+    })
+    .eq('id', alertaId)
+  if (error) throw error
+}
+
+// --- Confirmar envio (semanal) -------------------------------------------
+
+/**
+ * Grava um envio semanal já processado (ver processarLinhasEnvio em
+ * avintRegras.js, chamado pela aba Input antes da prévia) — reenvio da
+ * mesma Fase+Empresa+Data substitui o anterior (item 2 do prompt
+ * original).
+ */
+export async function confirmarEnvioSemanal({ fase, empresa, dataReferencia, nomeArquivo, tamanhoBytes, linhas, totais, usuario }) {
+  const { data: existente } = await supabase
+    .from('avint_envios')
+    .select('id')
+    .eq('fase', fase)
+    .eq('empresa', empresa)
+    .eq('data_referencia', dataReferencia)
+    .eq('tipo_envio', 'semanal')
+    .eq('ativo', true)
+    .maybeSingle()
+
+  const { data: novoEnvio, error } = await supabase
+    .from('avint_envios')
+    .insert({
+      fase,
+      tipo_envio: 'semanal',
+      empresa,
+      data_referencia: dataReferencia,
+      nome_arquivo: nomeArquivo,
+      tamanho_bytes: tamanhoBytes,
+      itens_lidos: totais.itensLidos,
+      itens_casados: totais.itensCasados,
+      itens_nao_casados: totais.itensNaoCasados,
+      massa_realizada_kg: totais.massaRealizadaKg,
+      aderencia_percentual: totais.aderenciaPercentual,
+      ...usuarioAtual(usuario),
+    })
+    .select()
+    .single()
+  if (error) throw error
+
+  if (existente) {
+    await supabase.from('avint_envios').update({ ativo: false, substituido_por: novoEnvio.id }).eq('id', existente.id)
+  }
+
+  const linhasInsert = linhas.map((l) => ({
+    envio_id: novoEnvio.id,
+    item_id: l.itemId,
+    item_chave_bruta: l.itemChaveBruta,
+    item_nome_bruto: l.itemNomeBruto,
+    etapa: l.etapa,
+    percentual_reportado: l.percentualReportado,
+    percentual_considerado: l.percentualConsiderado,
+    massa_etapa_kg: l.massaEtapaKg,
+    massa_realizada_kg: l.massaRealizadaKg,
+  }))
+  await inserirEmLotes('avint_envio_itens', linhasInsert)
+
+  await gerarAlertasDoEnvio({ envio: novoEnvio, linhas, fase })
+  await verificarAlertasSemEnvio(fase, dataReferencia)
+
+  return novoEnvio
+}
+
+export async function editarDataEnvio(envioId, novaData) {
+  const { data: envio, error: erroEnvio } = await supabase.from('avint_envios').select('*').eq('id', envioId).single()
+  if (erroEnvio) throw erroEnvio
+
+  if (envio.tipo_envio === 'semanal') {
+    const { data: colisao } = await supabase
+      .from('avint_envios')
+      .select('id')
+      .eq('fase', envio.fase)
+      .eq('empresa', envio.empresa)
+      .eq('data_referencia', novaData)
+      .eq('tipo_envio', 'semanal')
+      .eq('ativo', true)
+      .neq('id', envioId)
+      .maybeSingle()
+    if (colisao) throw new Error('Já existe um envio ativo desta empresa nesta data — exclua ou edite o outro envio primeiro.')
+  }
+
+  const { error } = await supabase.from('avint_envios').update({ data_referencia: novaData }).eq('id', envioId)
+  if (error) throw error
+}
+
+export async function excluirEnvio(envioId) {
+  const { error } = await supabase.from('avint_envios').update({ ativo: false }).eq('id', envioId)
+  if (error) throw error
+}
+
+// --- Baseline QUALISOLDA (item 1.6/2) -------------------------------------
+
+// Escopos do módulo ANTIGO (ver avancoIntegradoConfig.js) que compõem o
+// baseline da QUALISOLDA — lemos as tabelas antigas (avanco_arquivos +
+// avanco_itens_tubulacao/avanco_itens_equipamento), NUNCA escrevemos nelas.
+const ESCOPOS_QUALISOLDA_ANTIGOS = ['Interligação de Carbono', 'Interligação de Inox e Equipamentos']
+
+/** Datas de referência disponíveis nos envios antigos da QUALISOLDA — pro seletor da aba Input (Baseline QUALISOLDA). */
+export async function fetchDatasQualisoldaAntigas() {
+  const { data, error } = await supabase
+    .from('avanco_arquivos')
+    .select('data_referencia')
+    .eq('empresa', 'QUALISOLDA')
+    .order('data_referencia', { ascending: false })
+  if (error) throw error
+  return [...new Set((data ?? []).map((d) => d.data_referencia))]
+}
+
+function etapaPercentualSuporte(pct) {
+  // Mesma proporção 30/65/5 já usada no parser antigo (ver
+  // qualisoldaXlsxParse.js) — reconstituída aqui a partir dos 3 % já
+  // gravados nas tabelas antigas.
+  const fab = Number(pct.percentual_fabricacao) || 0
+  const mont = Number(pct.percentual_montagem) || 0
+  const pint = Number(pct.percentual_pintura) || 0
+  return { fabricacao: fab, montagem: (mont * 0.65 + pint * 0.05) / 0.7 }
+}
+
+/**
+ * Monta o baseline QUALISOLDA a partir do ÚLTIMO envio antigo de cada
+ * escopo (Carbono / Inox e Equipamentos) com data ≤ `dataReferencia` —
+ * ver item 1.6/2 do prompt original ("importar do último envio da
+ * QUALISOLDA já gravado"). Casa cada item antigo com a base de massas
+ * ATIVA da Fase I pela chave normalizada (mesmo casarItem de
+ * avintRegras.js) e aplica a regra dos 80% nos equipamentos.
+ */
+export async function montarBaselineQualisolda(dataReferencia, baseItens) {
+  const indiceBase = construirIndiceBase(
+    baseItens.map((i) => ({ id: i.id, nome: i.nome, tipo: i.tipo })),
+  )
+
+  const linhas = []
+  for (const escopo of ESCOPOS_QUALISOLDA_ANTIGOS) {
+    const { data: arquivo } = await supabase
+      .from('avanco_arquivos')
+      .select('id, data_referencia')
+      .eq('empresa', 'QUALISOLDA')
+      .eq('escopo', escopo)
+      .lte('data_referencia', dataReferencia)
+      .order('data_referencia', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+    if (!arquivo) continue
+
+    const { data: itensTubulacao } = await supabase.from('avanco_itens_tubulacao').select('*').eq('arquivo_id', arquivo.id)
+    for (const item of itensTubulacao ?? []) {
+      const nome = item.isometrico
+      const tipo = item.tipo_registro === 'suporte_resumo' ? 'suporte' : 'tubulacao'
+      const encontrado = casarItem(indiceBase, nome, tipo)
+      if (item.tipo_registro === 'suporte_resumo') {
+        const { fabricacao, montagem } = etapaPercentualSuporte(item)
+        linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'fabricacao', percentualReportado: fabricacao })
+        linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'montagem', percentualReportado: montagem })
+      } else {
+        linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'fabricacao', percentualReportado: Number(item.percentual_fabricacao) || 0 })
+        linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'montagem', percentualReportado: Number(item.percentual_montagem) || 0 })
+      }
+    }
+
+    const { data: itensEquip } = await supabase.from('avanco_itens_equipamento').select('*').eq('arquivo_id', arquivo.id)
+    for (const item of itensEquip ?? []) {
+      const encontrado = casarItem(indiceBase, item.tag, 'equipamento')
+      linhas.push({
+        itemId: encontrado?.id ?? null,
+        nomeOriginal: item.tag,
+        tipo: 'equipamento',
+        etapa: 'montagem',
+        percentualReportado: Number(item.percentual_total) || 0,
+      })
+    }
+  }
+
+  return linhas.map((l) => ({
+    ...l,
+    percentualConsiderado: percentualConsiderado(l.tipo, l.percentualReportado),
+  }))
+}
+
+export async function confirmarBaselineQualisolda({ fase, dataReferencia, linhas, usuario, nomeArquivo }) {
+  const { data: existente } = await supabase
+    .from('avint_envios')
+    .select('id')
+    .eq('fase', fase)
+    .eq('tipo_envio', 'baseline_qualisolda')
+    .eq('ativo', true)
+    .maybeSingle()
+
+  const casados = linhas.filter((l) => l.itemId).length
+  const { data: novoEnvio, error } = await supabase
+    .from('avint_envios')
+    .insert({
+      fase,
+      tipo_envio: 'baseline_qualisolda',
+      empresa: 'QUALISOLDA',
+      data_referencia: dataReferencia,
+      nome_arquivo: nomeArquivo ?? `Baseline QUALISOLDA (dados de ${dataReferencia})`,
+      itens_lidos: linhas.length,
+      itens_casados: casados,
+      itens_nao_casados: linhas.length - casados,
+      aderencia_percentual: linhas.length > 0 ? (casados / linhas.length) * 100 : 0,
+      ...usuarioAtual(usuario),
+    })
+    .select()
+    .single()
+  if (error) throw error
+
+  if (existente) {
+    await supabase.from('avint_envios').update({ ativo: false, substituido_por: novoEnvio.id }).eq('id', existente.id)
+  }
+
+  await inserirEmLotes(
+    'avint_envio_itens',
+    linhas.map((l) => ({
+      envio_id: novoEnvio.id,
+      item_id: l.itemId,
+      item_chave_bruta: l.nomeOriginal,
+      item_nome_bruto: l.nomeOriginal,
+      etapa: l.etapa,
+      percentual_reportado: l.percentualReportado,
+      percentual_considerado: l.percentualConsiderado,
+    })),
+  )
+
+  return novoEnvio
+}
