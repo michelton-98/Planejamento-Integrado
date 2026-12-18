@@ -13,6 +13,58 @@
 -- Toda carga de dados real (base de massas, baseline, avanços semanais)
 -- acontece pela interface (aba Input) — NUNCA por seed SQL nesta migration.
 
+
+-- CORREÇÃO (aplicada antes de rodar): a seção 4 (coluna + função
+-- pode_gerenciar_avanco_integrado) foi movida para o INÍCIO, porque as
+-- policies das seções 1-3 usam essa função e o Postgres exige que ela já
+-- exista. Policies agora com "drop policy if exists" (script pode ser
+-- rodado de novo sem erro).
+
+-- ---------------------------------------------------------------------
+-- 4) Permissão de gerenciamento (aba Input) — mesmo padrão de
+--    pode_importar_rdos (migration 0015): padrão RESTRITO (só admin),
+--    com liberação pontual pra usuário comum via "Personalizar Acesso".
+-- ---------------------------------------------------------------------
+
+alter table public.perfis
+  add column if not exists pode_gerenciar_avanco_integrado boolean not null default false;
+
+comment on column public.perfis.pode_gerenciar_avanco_integrado is
+  'Libera a aba Input do módulo "Avanço Integrado" (base de massas, baseline QUALISOLDA, avanços semanais, tratativa de alertas) para um usuário comum, com as mesmas permissões de um admin nessa aba específica. Padrão false: só passa a valer quando a conta master marcar explicitamente. Só a conta master pode alterar (ver trigger restringir_ferramentas_permitidas_update, atualizado nesta migration).';
+
+create or replace function public.pode_gerenciar_avanco_integrado()
+returns boolean
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select coalesce(
+    (select is_admin or pode_gerenciar_avanco_integrado from public.perfis where id = auth.uid()),
+    false
+  )
+$$;
+
+-- Amplia o trigger de proteção da personalização (migrations 0014/0015)
+-- pra também cobrir esta coluna nova.
+create or replace function public.restringir_ferramentas_permitidas()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if (
+    NEW.ferramentas_permitidas is distinct from OLD.ferramentas_permitidas
+    or NEW.pode_importar_rdos is distinct from OLD.pode_importar_rdos
+    or NEW.pode_gerenciar_avanco_integrado is distinct from OLD.pode_gerenciar_avanco_integrado
+  ) and not public.is_master() then
+    raise exception 'Só a conta master pode personalizar o acesso a ferramentas.';
+  end if;
+  return NEW;
+end;
+$$;
+
 -- ---------------------------------------------------------------------
 -- 1) Base de massas (catálogo de itens por fase, com histórico de revisões)
 -- ---------------------------------------------------------------------
@@ -51,19 +103,23 @@ create index if not exists avint_bases_massas_fase_idx on public.avint_bases_mas
 
 alter table public.avint_bases_massas enable row level security;
 
+drop policy if exists "Aprovados podem ler avint_bases_massas" on public.avint_bases_massas;
 create policy "Aprovados podem ler avint_bases_massas"
   on public.avint_bases_massas for select to authenticated
   using (public.is_approved());
 
+drop policy if exists "Quem gerencia Avanço Integrado pode inserir avint_bases_massas" on public.avint_bases_massas;
 create policy "Quem gerencia Avanço Integrado pode inserir avint_bases_massas"
   on public.avint_bases_massas for insert to authenticated
   with check (public.pode_gerenciar_avanco_integrado());
 
+drop policy if exists "Quem gerencia Avanço Integrado pode atualizar avint_bases_massas" on public.avint_bases_massas;
 create policy "Quem gerencia Avanço Integrado pode atualizar avint_bases_massas"
   on public.avint_bases_massas for update to authenticated
   using (public.pode_gerenciar_avanco_integrado())
   with check (public.pode_gerenciar_avanco_integrado());
 
+drop policy if exists "Quem gerencia Avanço Integrado pode excluir avint_bases_massas" on public.avint_bases_massas;
 create policy "Quem gerencia Avanço Integrado pode excluir avint_bases_massas"
   on public.avint_bases_massas for delete to authenticated
   using (public.pode_gerenciar_avanco_integrado());
@@ -93,14 +149,17 @@ create index if not exists avint_itens_fase_chave_idx on public.avint_itens (fas
 
 alter table public.avint_itens enable row level security;
 
+drop policy if exists "Aprovados podem ler avint_itens" on public.avint_itens;
 create policy "Aprovados podem ler avint_itens"
   on public.avint_itens for select to authenticated
   using (public.is_approved());
 
+drop policy if exists "Quem gerencia Avanço Integrado pode inserir avint_itens" on public.avint_itens;
 create policy "Quem gerencia Avanço Integrado pode inserir avint_itens"
   on public.avint_itens for insert to authenticated
   with check (public.pode_gerenciar_avanco_integrado());
 
+drop policy if exists "Quem gerencia Avanço Integrado pode excluir avint_itens" on public.avint_itens;
 create policy "Quem gerencia Avanço Integrado pode excluir avint_itens"
   on public.avint_itens for delete to authenticated
   using (public.pode_gerenciar_avanco_integrado());
@@ -170,19 +229,23 @@ create trigger avint_envios_atualizado_em
 
 alter table public.avint_envios enable row level security;
 
+drop policy if exists "Aprovados podem ler avint_envios" on public.avint_envios;
 create policy "Aprovados podem ler avint_envios"
   on public.avint_envios for select to authenticated
   using (public.is_approved());
 
+drop policy if exists "Quem gerencia Avanço Integrado pode inserir avint_envios" on public.avint_envios;
 create policy "Quem gerencia Avanço Integrado pode inserir avint_envios"
   on public.avint_envios for insert to authenticated
   with check (public.pode_gerenciar_avanco_integrado());
 
+drop policy if exists "Quem gerencia Avanço Integrado pode atualizar avint_envios" on public.avint_envios;
 create policy "Quem gerencia Avanço Integrado pode atualizar avint_envios"
   on public.avint_envios for update to authenticated
   using (public.pode_gerenciar_avanco_integrado())
   with check (public.pode_gerenciar_avanco_integrado());
 
+drop policy if exists "Quem gerencia Avanço Integrado pode excluir avint_envios" on public.avint_envios;
 create policy "Quem gerencia Avanço Integrado pode excluir avint_envios"
   on public.avint_envios for delete to authenticated
   using (public.pode_gerenciar_avanco_integrado());
@@ -210,14 +273,17 @@ create index if not exists avint_envio_itens_item_id_idx on public.avint_envio_i
 
 alter table public.avint_envio_itens enable row level security;
 
+drop policy if exists "Aprovados podem ler avint_envio_itens" on public.avint_envio_itens;
 create policy "Aprovados podem ler avint_envio_itens"
   on public.avint_envio_itens for select to authenticated
   using (public.is_approved());
 
+drop policy if exists "Quem gerencia Avanço Integrado pode inserir avint_envio_itens" on public.avint_envio_itens;
 create policy "Quem gerencia Avanço Integrado pode inserir avint_envio_itens"
   on public.avint_envio_itens for insert to authenticated
   with check (public.pode_gerenciar_avanco_integrado());
 
+drop policy if exists "Quem gerencia Avanço Integrado pode excluir avint_envio_itens" on public.avint_envio_itens;
 create policy "Quem gerencia Avanço Integrado pode excluir avint_envio_itens"
   on public.avint_envio_itens for delete to authenticated
   using (public.pode_gerenciar_avanco_integrado());
@@ -249,66 +315,25 @@ create index if not exists avint_alertas_envio_id_idx on public.avint_alertas (e
 
 alter table public.avint_alertas enable row level security;
 
+drop policy if exists "Aprovados podem ler avint_alertas" on public.avint_alertas;
 create policy "Aprovados podem ler avint_alertas"
   on public.avint_alertas for select to authenticated
   using (public.is_approved());
 
+drop policy if exists "Quem gerencia Avanço Integrado pode inserir avint_alertas" on public.avint_alertas;
 create policy "Quem gerencia Avanço Integrado pode inserir avint_alertas"
   on public.avint_alertas for insert to authenticated
   with check (public.pode_gerenciar_avanco_integrado());
 
+drop policy if exists "Quem gerencia Avanço Integrado pode atualizar avint_alertas" on public.avint_alertas;
 create policy "Quem gerencia Avanço Integrado pode atualizar avint_alertas"
   on public.avint_alertas for update to authenticated
   using (public.pode_gerenciar_avanco_integrado())
   with check (public.pode_gerenciar_avanco_integrado());
 
+drop policy if exists "Quem gerencia Avanço Integrado pode excluir avint_alertas" on public.avint_alertas;
 create policy "Quem gerencia Avanço Integrado pode excluir avint_alertas"
   on public.avint_alertas for delete to authenticated
   using (public.pode_gerenciar_avanco_integrado());
-
--- ---------------------------------------------------------------------
--- 4) Permissão de gerenciamento (aba Input) — mesmo padrão de
---    pode_importar_rdos (migration 0015): padrão RESTRITO (só admin),
---    com liberação pontual pra usuário comum via "Personalizar Acesso".
--- ---------------------------------------------------------------------
-
-alter table public.perfis
-  add column if not exists pode_gerenciar_avanco_integrado boolean not null default false;
-
-comment on column public.perfis.pode_gerenciar_avanco_integrado is
-  'Libera a aba Input do módulo "Avanço Integrado" (base de massas, baseline QUALISOLDA, avanços semanais, tratativa de alertas) para um usuário comum, com as mesmas permissões de um admin nessa aba específica. Padrão false: só passa a valer quando a conta master marcar explicitamente. Só a conta master pode alterar (ver trigger restringir_ferramentas_permitidas_update, atualizado nesta migration).';
-
-create or replace function public.pode_gerenciar_avanco_integrado()
-returns boolean
-language sql
-security definer
-stable
-set search_path = public
-as $$
-  select coalesce(
-    (select is_admin or pode_gerenciar_avanco_integrado from public.perfis where id = auth.uid()),
-    false
-  )
-$$;
-
--- Amplia o trigger de proteção da personalização (migrations 0014/0015)
--- pra também cobrir esta coluna nova.
-create or replace function public.restringir_ferramentas_permitidas()
-returns trigger
-language plpgsql
-security definer
-set search_path = public
-as $$
-begin
-  if (
-    NEW.ferramentas_permitidas is distinct from OLD.ferramentas_permitidas
-    or NEW.pode_importar_rdos is distinct from OLD.pode_importar_rdos
-    or NEW.pode_gerenciar_avanco_integrado is distinct from OLD.pode_gerenciar_avanco_integrado
-  ) and not public.is_master() then
-    raise exception 'Só a conta master pode personalizar o acesso a ferramentas.';
-  end if;
-  return NEW;
-end;
-$$;
 
 notify pgrst, 'reload schema';

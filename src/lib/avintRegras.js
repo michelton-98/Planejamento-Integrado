@@ -70,7 +70,18 @@ export function processarLinhasEnvio(linhasBrutas, { indiceBase, pesoFabricacao,
       else if (bruto.material) foraDeEscopo = !escopo.materiais.includes(bruto.material)
     }
 
-    const massaEtapaKg = item ? item.massaKg * (pesoEtapa[bruto.etapa] ?? 0) : null
+    // Equipamento é 100% Montagem (ver item 1.3) — conta a massa CHEIA do
+    // item na etapa montagem, não a fração pesoEtapa.montagem (essa fração
+    // só vale pra tubulação/suporte). Mesmo critério de massaDaEtapa em
+    // avintIndicadores.js — se um dos dois mudar, o outro precisa mudar
+    // junto.
+    const massaEtapaKg = !item
+      ? null
+      : bruto.tipo === 'equipamento'
+        ? bruto.etapa === 'montagem'
+          ? item.massa_kg
+          : 0
+        : item.massa_kg * (pesoEtapa[bruto.etapa] ?? 0)
     const massaRealizadaKg = massaEtapaKg !== null ? massaEtapaKg * (considerado / 100) : null
 
     linhas.push({

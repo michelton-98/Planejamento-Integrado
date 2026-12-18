@@ -192,9 +192,16 @@ async function criarAlerta(alerta) {
  * os outros envios ativos da mesma fase/data.
  */
 async function gerarAlertasDoEnvio({ envio, linhas, fase }) {
+  // Monta TODOS os alertas em memória e grava com 1 insert em lote no
+  // final — nada de await dentro de loop por item (ver bug corrigido:
+  // a versão anterior fazia 1-2 round-trips ao banco POR item/etapa do
+  // envio, ~280-560 queries sequenciais pra um envio típico da Fase II,
+  // travando a confirmação por dezenas de segundos).
+  const alertas = []
+
   const linhasForaDeEscopo = linhas.filter((l) => l.foraDeEscopo)
   if (linhasForaDeEscopo.length > 0) {
-    await criarAlerta({
+    alertas.push({
       fase,
       tipo: 'fora_escopo',
       data_referencia: envio.data_referencia,
@@ -207,7 +214,7 @@ async function gerarAlertasDoEnvio({ envio, linhas, fase }) {
 
   const linhasNaoCasadas = linhas.filter((l) => !l.casado)
   if (linhasNaoCasadas.length > 0) {
-    await criarAlerta({
+    alertas.push({
       fase,
       tipo: 'nao_encontrado',
       data_referencia: envio.data_referencia,
@@ -218,9 +225,9 @@ async function gerarAlertasDoEnvio({ envio, linhas, fase }) {
     })
   }
 
-  // MULTI-EMPRESA/REGRESSÃO: busca o estado mais recente (<= data deste
-  // envio) de CADA outra empresa da fase, pra cada item+etapa que este
-  // envio tocou.
+  // MULTI-EMPRESA: estado mais recente (<= data deste envio) de CADA
+  // outra empresa da fase, pra cada item+etapa — 1 query de cabeçalho +
+  // 1 query de itens (bulk), não por item.
   const { data: outrosEnvios, error } = await supabase
     .from('avint_envios')
     .select('id, empresa, data_referencia')
@@ -246,15 +253,47 @@ async function gerarAlertasDoEnvio({ envio, linhas, fase }) {
 
   // último (maior data) registro de cada (empresa, item, etapa) entre os
   // "outros" envios — usa o envio mais recente de cada empresa, como pede
-  // o item 1.7a.
-  const ultimoPorEmpresaItemEtapa = new Map()
+  // o item 1.7a. Agrupado por item+etapa (sem o prefixo de empresa) pra
+  // consulta O(1) no loop principal, em vez de filtrar o Map inteiro a
+  // cada item.
+  const ultimoPorItemEtapa = new Map() // `${itemId}|${etapa}` -> Map<empresa, {data_referencia, percentual}>
   for (const linha of itensOutros) {
     const envioRef = envioPorId.get(linha.envio_id)
     if (!envioRef) continue
-    const chave = `${envioRef.empresa}|${linha.item_id}|${linha.etapa}`
-    const atual = ultimoPorEmpresaItemEtapa.get(chave)
+    const chaveItemEtapa = `${linha.item_id}|${linha.etapa}`
+    if (!ultimoPorItemEtapa.has(chaveItemEtapa)) ultimoPorItemEtapa.set(chaveItemEtapa, new Map())
+    const porEmpresa = ultimoPorItemEtapa.get(chaveItemEtapa)
+    const atual = porEmpresa.get(envioRef.empresa)
     if (!atual || envioRef.data_referencia > atual.data_referencia) {
-      ultimoPorEmpresaItemEtapa.set(chave, { data_referencia: envioRef.data_referencia, percentual: Number(linha.percentual_considerado) || 0, empresa: envioRef.empresa })
+      porEmpresa.set(envioRef.empresa, { data_referencia: envioRef.data_referencia, percentual: Number(linha.percentual_considerado) || 0 })
+    }
+  }
+
+  // REGRESSÃO: só precisa do ÚLTIMO envio ANTERIOR desta MESMA empresa —
+  // é sempre o mesmo envio pra todo item/etapa deste envio (não muda por
+  // item), então busca 1x fora do loop, não por item.
+  const { data: envioAnteriorMesmaEmpresa } = await supabase
+    .from('avint_envios')
+    .select('id, data_referencia')
+    .eq('fase', fase)
+    .eq('empresa', envio.empresa)
+    .eq('tipo_envio', 'semanal')
+    .eq('ativo', true)
+    .lt('data_referencia', envio.data_referencia)
+    .order('data_referencia', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+
+  const itensAnterioresPorItemEtapa = new Map()
+  if (envioAnteriorMesmaEmpresa) {
+    const { data: itensAnteriores, error: erroAnteriores } = await supabase
+      .from('avint_envio_itens')
+      .select('item_id, etapa, percentual_considerado')
+      .eq('envio_id', envioAnteriorMesmaEmpresa.id)
+      .not('item_id', 'is', null)
+    if (erroAnteriores) throw erroAnteriores
+    for (const linha of itensAnteriores ?? []) {
+      itensAnterioresPorItemEtapa.set(`${linha.item_id}|${linha.etapa}`, Number(linha.percentual_considerado) || 0)
     }
   }
 
@@ -268,53 +307,26 @@ async function gerarAlertasDoEnvio({ envio, linhas, fase }) {
   }
 
   for (const [chaveItemEtapa, linha] of desteEnvioPorItemEtapa) {
-    const [itemId, etapa] = chaveItemEtapa.split('|')
-
-    // REGRESSÃO: compara com o envio anterior desta MESMA empresa (maior
-    // data < data deste envio).
-    const { data: envioAnteriorMesmaEmpresa } = await supabase
-      .from('avint_envios')
-      .select('id, data_referencia')
-      .eq('fase', fase)
-      .eq('empresa', envio.empresa)
-      .eq('tipo_envio', 'semanal')
-      .eq('ativo', true)
-      .lt('data_referencia', envio.data_referencia)
-      .order('data_referencia', { ascending: false })
-      .limit(1)
-      .maybeSingle()
-    if (envioAnteriorMesmaEmpresa) {
-      const { data: itemAnterior } = await supabase
-        .from('avint_envio_itens')
-        .select('percentual_considerado')
-        .eq('envio_id', envioAnteriorMesmaEmpresa.id)
-        .eq('item_id', itemId)
-        .eq('etapa', etapa)
-        .maybeSingle()
-      if (itemAnterior && ehRegressao(linha.percentualConsiderado, Number(itemAnterior.percentual_considerado))) {
-        await criarAlerta({
-          fase,
-          tipo: 'regressao',
-          data_referencia: envio.data_referencia,
-          envio_id: envio.id,
-          item_chave: linha.itemChaveBruta,
-          titulo: `Regressão em "${linha.itemNomeBruto}" (${envio.empresa})`,
-          descricao: `${itemAnterior.percentual_considerado}% no envio anterior → ${linha.percentualConsiderado.toFixed(1)}% agora.`,
-          detalhes: { anterior: Number(itemAnterior.percentual_considerado), atual: linha.percentualConsiderado },
-        })
-      }
+    const percentualAnterior = itensAnterioresPorItemEtapa.get(chaveItemEtapa)
+    if (percentualAnterior !== undefined && ehRegressao(linha.percentualConsiderado, percentualAnterior)) {
+      alertas.push({
+        fase,
+        tipo: 'regressao',
+        data_referencia: envio.data_referencia,
+        envio_id: envio.id,
+        item_chave: linha.itemChaveBruta,
+        titulo: `Regressão em "${linha.itemNomeBruto}" (${envio.empresa})`,
+        descricao: `${percentualAnterior}% no envio anterior → ${linha.percentualConsiderado.toFixed(1)}% agora.`,
+        detalhes: { anterior: percentualAnterior, atual: linha.percentualConsiderado },
+      })
     }
 
     // MULTI-EMPRESA: outras empresas com avanço > 0 no mesmo item/etapa.
-    const outrasComAvanco = [...ultimoPorEmpresaItemEtapa.entries()]
-      .filter(([chave]) => {
-        const [, chaveItemId, chaveEtapa] = chave.split('|')
-        return chaveItemId === itemId && chaveEtapa === etapa
-      })
-      .map(([, v]) => v)
+    const outrasComAvanco = [...(ultimoPorItemEtapa.get(chaveItemEtapa)?.entries() ?? [])]
+      .map(([empresa, v]) => ({ empresa, percentual: v.percentual }))
       .filter((v) => v.percentual > 0)
     if (outrasComAvanco.length > 0 && linha.percentualConsiderado > 0) {
-      await criarAlerta({
+      alertas.push({
         fase,
         tipo: 'multi_empresa',
         data_referencia: envio.data_referencia,
@@ -326,6 +338,8 @@ async function gerarAlertasDoEnvio({ envio, linhas, fase }) {
       })
     }
   }
+
+  if (alertas.length > 0) await inserirEmLotes('avint_alertas', alertas)
 }
 
 /** SEM ENVIO (item 1.7e): empresas esperadas da fase sem nenhum envio ativo exatamente nesta data_referencia. */
