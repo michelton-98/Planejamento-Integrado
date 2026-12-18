@@ -61,6 +61,22 @@ export const ETAPAS = [
   { chave: 'montagem', titulo: 'Montagem' },
 ]
 
+// Peso de etapa (fração da massa do item) aplicado a TODA base de massas
+// importada — Fase I (QUALISOLDA) e Fase II (SB END) — na gravação de
+// avint_bases_massas (ver importarBaseMassas em avintData.js). Decisão
+// explícita: 60% Fabricação / 40% Montagem nas DUAS fases, mesmo a
+// QUALISOLDA usando 30%/70% nos PRÓPRIOS relatórios internamente (ver
+// qualisoldaXlsxParse.js) — o Avanço Integrado pondera por este valor
+// único pra Fase I e Fase II ficarem comparáveis na coluna "Geral" da
+// Visão Geral. Só muda a DISTRIBUIÇÃO entre etapas; a massa total do item
+// é sempre a mesma. Na Montagem de Suportes, a composição interna
+// continua fixação 30% + pintura 10% (dentro dos 40% — ver
+// PESO_FIXACAO_DENTRO_MONTAGEM/PESO_PINTURA_DENTRO_MONTAGEM em
+// avintMspdiParse.js). Equipamentos são sempre 100% Montagem,
+// independente deste valor (ver percentualConsiderado/regra dos 80%
+// abaixo, e massaDaEtapa em avintIndicadores.js).
+export const PESO_ETAPA_PADRAO = { fabricacao: 0.6, montagem: 0.4 }
+
 // Fração do avanço reportado de um EQUIPAMENTO que de fato conta — a
 // medição das empresas para em 80% (os 20% finais são fechamento/
 // interligação, fora do controle daqui). Considerado = min(100%,

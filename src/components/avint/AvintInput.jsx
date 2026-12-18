@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import Spinner from '../Spinner'
 import {
   FASES_AVINT,
+  PESO_ETAPA_PADRAO,
   empresasDaFase,
   escopoEmpresa,
   formatarDataBR,
@@ -235,8 +236,6 @@ export default function AvintInput({ usuario }) {
       setPrevia({
         tipo: 'base_massas',
         itens: resultado.itens,
-        pesoFabricacao: resultado.pesoFabricacao,
-        pesoMontagem: resultado.pesoMontagem,
         totaisPorTipo,
         total: resultado.itens.reduce((s, i) => s + i.massaKg, 0),
       })
@@ -252,14 +251,7 @@ export default function AvintInput({ usuario }) {
     setErro(null)
     try {
       const origem = origemBase.trim() || `Memorial de cálculo (${arquivoCarbono?.name} + ${arquivoInox?.name})`
-      await importarBaseMassas({
-        fase,
-        origem,
-        pesoFabricacao: previa.pesoFabricacao,
-        pesoMontagem: previa.pesoMontagem,
-        itens: previa.itens,
-        usuario,
-      })
+      await importarBaseMassas({ fase, origem, itens: previa.itens, usuario })
       setMensagemSucesso(`Base de massas importada com sucesso (${previa.itens.length} itens).`)
       setPrevia(null)
       setArquivoCarbono(null)
@@ -499,8 +491,8 @@ export default function AvintInput({ usuario }) {
             <Metrica rotulo="Total" valor={`${formatarKg(previa.total)} kg`} />
           </div>
           <p className="mb-4 text-xs text-gray-500 dark:text-slate-400">
-            {previa.itens.length} itens · peso de etapa Fabricação {formatarPercentual(previa.pesoFabricacao * 100, 0)} / Montagem{' '}
-            {formatarPercentual(previa.pesoMontagem * 100, 0)}
+            {previa.itens.length} itens · peso de etapa Fabricação {formatarPercentual(PESO_ETAPA_PADRAO.fabricacao * 100, 0)} / Montagem{' '}
+            {formatarPercentual(PESO_ETAPA_PADRAO.montagem * 100, 0)} (padrão do Avanço Integrado, igual nas 2 fases)
           </p>
           <BotoesConfirmar onConfirmar={confirmarBaseMassas} onCancelar={limparPrevia} confirmando={confirmando} />
         </Secao>

@@ -12,14 +12,14 @@ import { faixaPorDiametro } from './avintConfig'
 // "item de base de massas" usado pelo resto do Avanço Integrado (ver
 // avintMcSbendParse.js, que gera o mesmo formato pra Fase II).
 //
-// Peso de etapa Fabricação/Montagem: a QUALISOLDA usa 30%/70% (Montagem
-//65% + Pintura 5%, ver PESO_FABRICACAO/PESO_MONTAGEM/PESO_PINTURA em
-// qualisoldaXlsxParse.js) — DIFERENTE dos 60%/40% da SB END (Fase II).
-// Cada base de massas guarda o peso do SEU memorial de origem (ver
-// avint_bases_massas.peso_fabricacao/peso_montagem) — não é um valor único
-// pro app inteiro (ver "Decisões tomadas" no resumo final).
-export const PESO_FABRICACAO_QUALISOLDA = 0.3
-export const PESO_MONTAGEM_QUALISOLDA = 0.7
+// Peso de etapa Fabricação/Montagem: a QUALISOLDA usa 30%/70% nos
+// PRÓPRIOS relatórios (Montagem 65% + Pintura 5%, ver PESO_FABRICACAO/
+// PESO_MONTAGEM/PESO_PINTURA em qualisoldaXlsxParse.js) — mas o Avanço
+// Integrado pondera TODA fase por PESO_ETAPA_PADRAO (avintConfig.js,
+// 60%/40%, decisão explícita pra Fase I e Fase II ficarem comparáveis na
+// coluna "Geral" da Visão Geral), não pelo valor interno do memorial de
+// origem. Só a massa TOTAL de cada item vem daqui — a distribuição entre
+// etapas é decidida em avintData.js (importarBaseMassas), não aqui.
 
 function itemIsometricoParaBase(item) {
   return {
@@ -93,5 +93,5 @@ export async function parseBaseMassasFaseI(arquivoCarbono, arquivoInoxEquip) {
     itens.push(itemEquipamentoParaBase(item))
   }
 
-  return { itens, pesoFabricacao: PESO_FABRICACAO_QUALISOLDA, pesoMontagem: PESO_MONTAGEM_QUALISOLDA }
+  return { itens }
 }

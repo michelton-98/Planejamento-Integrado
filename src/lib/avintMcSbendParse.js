@@ -250,10 +250,12 @@ export function parseMcSbend(workbook, material) {
     massaKg: ponderacao.suportesCarbono.massaContrato,
   }
 
-  const pesoFabricacao = ponderacaoIso.pesoFabricacao ?? 0.6
-  const pesoMontagem = ponderacaoIso.pesoMontagem ?? 0.4
-
-  const resultado = { itens: [...itensTubulacao, itemSuporte], pesoFabricacao, pesoMontagem }
+  // Peso de etapa (Fabricação/Montagem) NÃO vem mais daqui — o memorial da
+  // SB END até guarda 60%/40% na própria aba PONDERAÇÃO, mas o Avanço
+  // Integrado pondera TODA fase por PESO_ETAPA_PADRAO (avintConfig.js),
+  // decidido centralmente em avintData.js (importarBaseMassas), não por
+  // arquivo de origem — ver mesma decisão em avintMcQualisoldaParse.js.
+  const resultado = { itens: [...itensTubulacao, itemSuporte] }
 
   if (material === 'inox') {
     const linhasEquip = sheetParaLinhas(workbook, 'EQUIPAMENTOS')
@@ -298,12 +300,5 @@ export async function parseBaseMassasFaseII(arquivoCarbono, arquivoInoxEquip) {
   const carbono = parseMcSbend(workbookCarbono, 'carbono')
   const inox = parseMcSbend(workbookInox, 'inox')
 
-  return {
-    itens: [...carbono.itens, ...inox.itens, ...(inox.equipamentos ?? [])],
-    // Peso de etapa de tubulação/suporte: usa o da aba PONDERAÇÃO de cada
-    // arquivo (em tese iguais nos 2 — 0.6/0.4 nos arquivos de referência);
-    // guarda o de carbono como peso "da base" (ver avint_bases_massas).
-    pesoFabricacao: carbono.pesoFabricacao,
-    pesoMontagem: carbono.pesoMontagem,
-  }
+  return { itens: [...carbono.itens, ...inox.itens, ...(inox.equipamentos ?? [])] }
 }

@@ -1,5 +1,5 @@
 import { supabase } from './supabaseClient'
-import { empresasDaFase, faseTemBaseline, normalizarChave, percentualConsiderado } from './avintConfig'
+import { PESO_ETAPA_PADRAO, empresasDaFase, faseTemBaseline, normalizarChave, percentualConsiderado } from './avintConfig'
 import { construirIndiceBase, casarItem, ehRegressao } from './avintRegras'
 
 // Camada de acesso a dados do módulo NOVO "Avanço Integrado" — tabelas
@@ -77,7 +77,7 @@ function totaisPorCategoria(itens) {
  * de avanços referencia avint_itens.id da revisão em que foi gravado) e
  * insere os itens extraídos (ver avintMcSbendParse.js/avintMcQualisoldaParse.js).
  */
-export async function importarBaseMassas({ fase, origem, pesoFabricacao, pesoMontagem, itens, usuario }) {
+export async function importarBaseMassas({ fase, origem, itens, usuario }) {
   const { data: atual, error: erroAtual } = await supabase
     .from('avint_bases_massas')
     .select('revisao')
@@ -96,8 +96,11 @@ export async function importarBaseMassas({ fase, origem, pesoFabricacao, pesoMon
       fase,
       revisao: proximaRevisao,
       origem,
-      peso_fabricacao: pesoFabricacao,
-      peso_montagem: pesoMontagem,
+      // Sempre o peso padrão (ver PESO_ETAPA_PADRAO/avintConfig.js) —
+      // decisão explícita de ponderar Fase I e Fase II pelo mesmo critério,
+      // independente do que o memorial de origem usa internamente.
+      peso_fabricacao: PESO_ETAPA_PADRAO.fabricacao,
+      peso_montagem: PESO_ETAPA_PADRAO.montagem,
       ativa: true,
       importado_por: usuario?.id ?? null,
       importado_por_nome: usuario?.nome ?? usuario?.email ?? null,
@@ -449,6 +452,7 @@ export async function confirmarEnvioSemanal({ fase, empresa, dataReferencia, nom
     etapa: l.etapa,
     percentual_reportado: l.percentualReportado,
     percentual_considerado: l.percentualConsiderado,
+    percentual_previsto: l.percentualPrevisto,
     massa_etapa_kg: l.massaEtapaKg,
     massa_realizada_kg: l.massaRealizadaKg,
   }))

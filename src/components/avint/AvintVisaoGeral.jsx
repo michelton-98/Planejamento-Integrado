@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import Spinner from '../Spinner'
 import {
+  PESO_ETAPA_PADRAO,
   faseTemBaseline,
   formatarKg,
   formatarPercentual,
@@ -258,6 +259,11 @@ export default function AvintVisaoGeral({ dataReferencia, onMudarData }) {
       </div>
 
       {/* Tabela principal */}
+      <p className="text-xs text-gray-500 dark:text-slate-400">
+        Critério de ponderação: Tubulação e suportes — Fabricação {formatarPercentual(PESO_ETAPA_PADRAO.fabricacao * 100, 0)} / Montagem{' '}
+        {formatarPercentual(PESO_ETAPA_PADRAO.montagem * 100, 0)} (igual nas 2 fases) · Equipamentos — 100% Montagem, com a regra dos 80%
+        (considerado = min(100%, reportado ÷ 80%)).
+      </p>
       <div className="overflow-x-auto rounded-2xl bg-white shadow-md shadow-gray-200/70 dark:bg-slate-800 dark:shadow-black/30">
         <table className="w-full min-w-[920px] text-sm">
           <thead>
