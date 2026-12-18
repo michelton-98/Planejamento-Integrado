@@ -6,7 +6,7 @@ import Spinner from '../../components/Spinner'
 import Card from '../../components/Card'
 
 const SELECT_USUARIOS =
-  'id, nome, email, funcao, status_aprovacao, is_admin, is_master, ferramentas_permitidas, pode_importar_rdos, criado_em'
+  'id, nome, email, funcao, status_aprovacao, is_admin, is_master, ferramentas_permitidas, pode_importar_rdos, pode_gerenciar_avanco_integrado, criado_em'
 
 // Ferramentas elegíveis pro checklist de "Personalizar Acesso": vem do
 // mesmo catálogo usado pra montar os cards do Painel (ferramentas.jsx),
@@ -73,6 +73,9 @@ export default function AdminUsuarios() {
   // checklist de ferramentas) — só faz sentido, e só é exibida, quando
   // 'rdo' está marcado no checklist acima (ver salvarPersonalizacao).
   const [selecaoImportarRdos, setSelecaoImportarRdos] = useState(false)
+  // Mesma lógica da checkbox acima, pra aba Input do Avanço Integrado (ver
+  // migration 0030) — só exibida quando 'avanco_integrado' está marcado.
+  const [selecaoGerenciarAvint, setSelecaoGerenciarAvint] = useState(false)
   const [salvandoPersonalizacao, setSalvandoPersonalizacao] = useState(false)
   const [erroPersonalizacao, setErroPersonalizacao] = useState(null)
 
@@ -185,6 +188,7 @@ export default function AdminUsuarios() {
 
     setSelecaoFerramentas(selecaoInicial)
     setSelecaoImportarRdos(Boolean(usuario.pode_importar_rdos))
+    setSelecaoGerenciarAvint(Boolean(usuario.pode_gerenciar_avanco_integrado))
     setErroPersonalizacao(null)
     setPersonalizandoId(usuario.id)
   }
@@ -192,9 +196,11 @@ export default function AdminUsuarios() {
   function alternarSelecaoFerramenta(chave) {
     setSelecaoFerramentas((atual) => {
       const proxima = { ...atual, [chave]: !atual[chave] }
-      // Desmarcar 'rdo' esconde (e zera) o checkbox de Importar RDOs: não
-      // faz sentido manter essa permissão pra quem nem acessa a ferramenta.
+      // Desmarcar 'rdo'/'avanco_integrado' esconde (e zera) o checkbox
+      // dependente — não faz sentido manter a permissão extra pra quem nem
+      // acessa a ferramenta.
       if (chave === 'rdo' && !proxima.rdo) setSelecaoImportarRdos(false)
+      if (chave === 'avanco_integrado' && !proxima.avanco_integrado) setSelecaoGerenciarAvint(false)
       return proxima
     })
   }
@@ -216,13 +222,18 @@ export default function AdminUsuarios() {
     // do array cheio, pra ferramentas criadas no futuro entrarem
     // automaticamente no acesso total desse usuário (ver temAcessoFerramenta).
     const valor = selecionadas.length === FERRAMENTAS_PERSONALIZAVEIS.length ? null : selecionadas
-    // Reforça a mesma regra na gravação: sem acesso a 'rdo', não grava
-    // pode_importar_rdos = true por engano.
+    // Reforça a mesma regra na gravação: sem acesso a 'rdo'/'avanco_integrado',
+    // não grava a permissão extra correspondente = true por engano.
     const podeImportarRdosValor = Boolean(selecaoFerramentas.rdo && selecaoImportarRdos)
+    const podeGerenciarAvintValor = Boolean(selecaoFerramentas.avanco_integrado && selecaoGerenciarAvint)
 
     const { data, error } = await supabase
       .from('perfis')
-      .update({ ferramentas_permitidas: valor, pode_importar_rdos: podeImportarRdosValor })
+      .update({
+        ferramentas_permitidas: valor,
+        pode_importar_rdos: podeImportarRdosValor,
+        pode_gerenciar_avanco_integrado: podeGerenciarAvintValor,
+      })
       .eq('id', usuario.id)
       .select(SELECT_USUARIOS)
       .single()
@@ -435,6 +446,19 @@ export default function AdminUsuarios() {
                             className="rounded border-gray-300 text-accent focus:ring-accent dark:border-slate-500 dark:bg-slate-700"
                           />
                           Acesso à aba Importar RDOs
+                        </label>
+                      )}
+
+                      {selecaoFerramentas.avanco_integrado && (
+                        <label className="mt-3 flex items-center gap-2 border-t border-accent/20 pt-3 text-sm text-gray-700 dark:border-accent/20 dark:text-slate-300">
+                          <input
+                            type="checkbox"
+                            checked={selecaoGerenciarAvint}
+                            onChange={() => setSelecaoGerenciarAvint((atual) => !atual)}
+                            disabled={salvandoPersonalizacao}
+                            className="rounded border-gray-300 text-accent focus:ring-accent dark:border-slate-500 dark:bg-slate-700"
+                          />
+                          Acesso à aba Input do Avanço Integrado
                         </label>
                       )}
 
