@@ -420,6 +420,16 @@ export async function confirmarEnvioSemanal({ fase, empresa, dataReferencia, nom
     .eq('ativo', true)
     .maybeSingle()
 
+  // Desativa o envio existente ANTES de inserir o novo — a unique index
+  // parcial (fase, empresa, data_referencia) WHERE ativo só permite 1 linha
+  // ativa por combinação; inserir o novo com ativo=true ENQUANTO o antigo
+  // ainda está ativo=true violava essa constraint (bug achado testando
+  // reenvio de verdade — toda tentativa de substituir um envio existente
+  // falhava com "duplicate key value").
+  if (existente) {
+    await supabase.from('avint_envios').update({ ativo: false }).eq('id', existente.id)
+  }
+
   const { data: novoEnvio, error } = await supabase
     .from('avint_envios')
     .insert({
@@ -441,7 +451,7 @@ export async function confirmarEnvioSemanal({ fase, empresa, dataReferencia, nom
   if (error) throw error
 
   if (existente) {
-    await supabase.from('avint_envios').update({ ativo: false, substituido_por: novoEnvio.id }).eq('id', existente.id)
+    await supabase.from('avint_envios').update({ substituido_por: novoEnvio.id }).eq('id', existente.id)
   }
 
   const linhasInsert = linhas.map((l) => ({
@@ -588,6 +598,13 @@ export async function confirmarBaselineQualisolda({ fase, dataReferencia, linhas
     .eq('ativo', true)
     .maybeSingle()
 
+  // Mesma correção de confirmarEnvioSemanal: desativa o baseline existente
+  // ANTES de inserir o novo (unique index parcial por fase só permite 1
+  // baseline ativo).
+  if (existente) {
+    await supabase.from('avint_envios').update({ ativo: false }).eq('id', existente.id)
+  }
+
   const casados = linhas.filter((l) => l.itemId).length
   const { data: novoEnvio, error } = await supabase
     .from('avint_envios')
@@ -608,7 +625,7 @@ export async function confirmarBaselineQualisolda({ fase, dataReferencia, linhas
   if (error) throw error
 
   if (existente) {
-    await supabase.from('avint_envios').update({ ativo: false, substituido_por: novoEnvio.id }).eq('id', existente.id)
+    await supabase.from('avint_envios').update({ substituido_por: novoEnvio.id }).eq('id', existente.id)
   }
 
   await inserirEmLotes(
