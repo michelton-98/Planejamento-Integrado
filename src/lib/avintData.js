@@ -3,10 +3,14 @@ import {
   ESCOPOS_QUALISOLDA,
   PESO_ETAPA_PADRAO,
   combinarMontagemComPintura,
+  configAreaGemea,
   empresasDaFase,
   faseTemBaseline,
   normalizarChave,
   percentualConsiderado,
+  traduzirCodigoArea,
+  tituloEscopoQualisolda,
+  tituloFase,
 } from './avintConfig'
 import { construirIndiceBase, casarItem, ehRegressao } from './avintRegras'
 
@@ -564,13 +568,14 @@ export async function montarBaselineQualisolda(escopo, dataReferencia, baseItens
     const nome = item.isometrico
     const tipo = item.tipo_registro === 'suporte_resumo' ? 'suporte' : 'tubulacao'
     const encontrado = casarItem(indiceBase, nome, tipo, usoPorChave)
+    const massaOriginal = Number(item.peso_total) || null
     if (item.tipo_registro === 'suporte_resumo') {
       const montagem = combinarMontagemComPintura(Number(item.percentual_montagem) || 0, Number(item.percentual_pintura) || 0)
-      linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'fabricacao', percentualReportado: Number(item.percentual_fabricacao) || 0 })
-      linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'montagem', percentualReportado: montagem })
+      linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'fabricacao', percentualReportado: Number(item.percentual_fabricacao) || 0, massaOriginal })
+      linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'montagem', percentualReportado: montagem, massaOriginal })
     } else {
-      linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'fabricacao', percentualReportado: Number(item.percentual_fabricacao) || 0 })
-      linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'montagem', percentualReportado: Number(item.percentual_montagem) || 0 })
+      linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'fabricacao', percentualReportado: Number(item.percentual_fabricacao) || 0, massaOriginal })
+      linhas.push({ itemId: encontrado?.id ?? null, nomeOriginal: nome, tipo, etapa: 'montagem', percentualReportado: Number(item.percentual_montagem) || 0, massaOriginal })
     }
   }
 
@@ -579,13 +584,15 @@ export async function montarBaselineQualisolda(escopo, dataReferencia, baseItens
     // TAG duplicada (ex. "E-708"): casa pela massa do próprio registro
     // antigo, não pela ordem de leitura — ver item 5 do pedido de
     // padronização da EAP / comentário em casarItem (avintRegras.js).
-    const encontrado = casarItem(indiceBase, item.tag, 'equipamento', usoPorChave, { massaReferencia: Number(item.peso_total) || null })
+    const massaOriginal = Number(item.peso_total) || null
+    const encontrado = casarItem(indiceBase, item.tag, 'equipamento', usoPorChave, { massaReferencia: massaOriginal })
     linhas.push({
       itemId: encontrado?.id ?? null,
       nomeOriginal: item.tag,
       tipo: 'equipamento',
       etapa: 'montagem',
       percentualReportado: Number(item.percentual_total) || 0,
+      massaOriginal,
     })
   }
 
@@ -657,5 +664,89 @@ export async function confirmarBaselineQualisolda({ fase, escopo, dataReferencia
     })),
   )
 
+  // Item do baseline que não casou com a base de massas ativa vira alerta
+  // "não encontrado" (mesmo tipo já usado pro avanço semanal, ver
+  // gerarAlertasDoEnvio) — ver item "c" do pedido "Fase I = Fase II": "o
+  // que não casar... vira alerta". Conta 1x por item antigo, não por etapa
+  // (tubulação/suporte têm 2 linhas — fabricação+montagem — com o mesmo
+  // nomeOriginal/itemId; equipamento só tem 1).
+  const naoCasados = linhas.filter((l) => !l.itemId && (l.etapa === 'fabricacao' || l.tipo === 'equipamento'))
+  if (naoCasados.length > 0) {
+    await criarAlerta({
+      fase,
+      tipo: 'nao_encontrado',
+      data_referencia: dataReferencia,
+      titulo: `${naoCasados.length} item(ns) do baseline QUALISOLDA (${tituloEscopoQualisolda(escopo)}) não encontrados na base de massas`,
+      descricao: 'Itens do baseline QUALISOLDA que não casaram com a base de massas ativa — ignorados do avanço herdado.',
+      detalhes: { itens: naoCasados.slice(0, 100).map((l) => ({ nome: l.nomeOriginal, tipo: l.tipo, massa: l.massaOriginal, percentual: l.percentualReportado })) },
+    })
+  }
+
   return novoEnvio
+}
+
+// --- Fase I espelha a Fase II (áreas gêmeas — ver pedido "Fase I = Fase
+//     II" e AREAS_GEMEAS/avintConfig.js) -----------------------------------
+
+/**
+ * Gera uma NOVA revisão da base de massas de `fase` copiando item por item
+ * a base ATIVA da fase espelhada (ver configAreaGemea) — mesma massa,
+ * material, faixa, categoria Torre/Demais; só o NOME muda (código de área
+ * traduzido em tubulação; TAG de equipamento e rótulo de suporte ficam
+ * IDÊNTICOS — ver item 2.a do pedido). Não apaga a revisão anterior
+ * (mesmo padrão de importarBaseMassas: histórico de avanços preservado).
+ */
+export async function espelharBaseDeAreaGemea(fase, usuario) {
+  const config = configAreaGemea(fase)
+  if (!config) throw new Error(`A fase "${fase}" não tem área gêmea configurada (ver AREAS_GEMEAS em avintConfig.js).`)
+
+  const baseOrigem = await fetchBaseAtiva(config.faseEspelhada)
+  if (!baseOrigem) throw new Error(`A fase espelhada (${tituloFase(config.faseEspelhada)}) ainda não tem Base de massas ativa.`)
+
+  const itensTraduzidos = baseOrigem.itens.map((item) => ({
+    nome: item.tipo === 'tubulacao' ? traduzirCodigoArea(item.nome, config.codigoAreaEspelhada, config.codigoArea) : item.nome,
+    tipo: item.tipo,
+    material: item.material,
+    diametro: item.diametro,
+    faixa: item.faixa,
+    categoriaEquipamento: item.categoria_equipamento,
+    grupoSistema: item.grupo_sistema,
+    massaKg: item.massa_kg,
+  }))
+
+  return importarBaseMassas({
+    fase,
+    origem: `Espelho da ${tituloFase(config.faseEspelhada)} (revisão ${baseOrigem.base.revisao})`,
+    itens: itensTraduzidos,
+    usuario,
+  })
+}
+
+/**
+ * Quantos itens da base ATIVA de `fase` têm pelo menos 1 ponto de
+ * baseline QUALISOLDA ativo casado (qualquer escopo) — pro relatório "itens
+ * sem avanço herdado da QUALISOLDA" (ver item "me mostre" do pedido "Fase
+ * I = Fase II"). Chamar DEPOIS de recalcular/reenviar os baselines sobre a
+ * base nova (ver espelharBaseDeAreaGemea) — baseline antigo ainda
+ * apontando pra uma revisão anterior não conta (item_id não existe mais na
+ * base ativa).
+ */
+export async function itensSemBaselineQualisolda(fase) {
+  const baseAtiva = await fetchBaseAtiva(fase)
+  if (!baseAtiva) return []
+  const idsBase = new Set(baseAtiva.itens.map((i) => i.id))
+
+  const { data: envios } = await supabase
+    .from('avint_envios')
+    .select('id')
+    .eq('fase', fase)
+    .eq('tipo_envio', 'baseline_qualisolda')
+    .eq('ativo', true)
+  const idsEnvios = (envios ?? []).map((e) => e.id)
+  if (idsEnvios.length === 0) return baseAtiva.itens.map((i) => ({ nome: i.nome, tipo: i.tipo, massa: i.massa_kg }))
+
+  const { data: itensCasados } = await supabase.from('avint_envio_itens').select('item_id').in('envio_id', idsEnvios).not('item_id', 'is', null)
+  const idsComBaseline = new Set((itensCasados ?? []).map((l) => l.item_id).filter((id) => idsBase.has(id)))
+
+  return baseAtiva.itens.filter((i) => !idsComBaseline.has(i.id)).map((i) => ({ nome: i.nome, tipo: i.tipo, massa: i.massa_kg }))
 }

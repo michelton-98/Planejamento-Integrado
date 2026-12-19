@@ -5,7 +5,7 @@
 // "numa função única e documentada, fácil de trocar no futuro" — ficam
 // fáceis de testar isoladamente (ver scripts de teste em tmp-referencia/,
 // fora do Git) e fáceis de achar quando a regra precisar mudar.
-import { chaveSemPrefixoDiametro, escopoEmpresa, normalizarChave, percentualConsiderado } from './avintConfig'
+import { chaveSemPrefixoDiametro, escopoEmpresa, normalizarChave, normalizarChaveFlexivel, percentualConsiderado } from './avintConfig'
 
 // --- Índice da base de massas (casamento por chave) ---------------------
 
@@ -23,6 +23,7 @@ import { chaveSemPrefixoDiametro, escopoEmpresa, normalizarChave, percentualCons
 export function construirIndiceBase(itensBase) {
   const porChave = new Map()
   const porChaveSemPrefixo = new Map()
+  const porChaveFlexivel = new Map()
   for (const item of itensBase) {
     const chave = normalizarChave(item.nome, item.tipo)
     if (!porChave.has(chave)) porChave.set(chave, [])
@@ -30,6 +31,14 @@ export function construirIndiceBase(itensBase) {
     if (item.tipo === 'tubulacao') {
       const chaveSemPrefixo = chaveSemPrefixoDiametro(item.nome)
       if (!porChaveSemPrefixo.has(chaveSemPrefixo)) porChaveSemPrefixo.set(chaveSemPrefixo, item)
+      // Último fallback (ver normalizarChaveFlexivel/avintConfig.js) — casa
+      // nomes de convenções DIFERENTES da mesma linha física (ex.: baseline
+      // antigo da QUALISOLDA x base espelhada de uma área gêmea, ver
+      // pedido "Fase I espelha a base da Fase II"). Guarda LISTA (pode
+      // colidir — risco aceito, ver comentário na função).
+      const chaveFlex = normalizarChaveFlexivel(item.nome, item.tipo)
+      if (!porChaveFlexivel.has(chaveFlex)) porChaveFlexivel.set(chaveFlex, [])
+      porChaveFlexivel.get(chaveFlex).push(item)
     }
   }
   // TAG duplicada (ex.: "E-708" = Evaporador-torre 110,5t + Plataforma
@@ -40,7 +49,10 @@ export function construirIndiceBase(itensBase) {
   for (const candidatos of porChave.values()) {
     if (candidatos.length > 1) candidatos.sort((a, b) => (b.massa_kg ?? 0) - (a.massa_kg ?? 0))
   }
-  return { porChave, porChaveSemPrefixo }
+  for (const candidatos of porChaveFlexivel.values()) {
+    if (candidatos.length > 1) candidatos.sort((a, b) => (b.massa_kg ?? 0) - (a.massa_kg ?? 0))
+  }
+  return { porChave, porChaveSemPrefixo, porChaveFlexivel }
 }
 
 /**
@@ -85,6 +97,10 @@ export function casarItem(indiceBase, nomeOuTag, tipo, usoPorChave, contexto) {
   if (tipo === 'tubulacao') {
     const semPrefixo = indiceBase.porChaveSemPrefixo.get(chaveSemPrefixoDiametro(nomeOuTag))
     if (semPrefixo) return semPrefixo
+    // Último fallback: chave flexível (ver normalizarChaveFlexivel) — só
+    // tenta se os 2 de cima não acharam nada.
+    const candidatosFlex = indiceBase.porChaveFlexivel?.get(normalizarChaveFlexivel(nomeOuTag, tipo))
+    if (candidatosFlex && candidatosFlex.length > 0) return candidatosFlex[0]
   }
   return null
 }

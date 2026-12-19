@@ -244,6 +244,82 @@ export function chaveSemPrefixoDiametro(nome) {
   return normalizarBase(nome).replace(REGEX_PREFIXO_DIAMETRO, '').trim()
 }
 
+// --- Áreas gêmeas: "Fase I espelha a base da Fase II" -------------------
+// (ver pedido de padronização "Fase I = Fase II") — unidades fisicamente
+// idênticas, só com o código de área da numeração de linha trocado (SB
+// END usa "24xx" pra Fase II e "23xx" pra Fase I — confirmado nos 2
+// memoriais de referência, tmp-referencia/avanco-integrado/, fora do Git).
+// Lista pequena e genérica de propósito: uma área gêmea nova no futuro
+// (outra unidade duplicada) só precisa de uma entrada nova aqui — nenhum
+// código do Avanço Integrado é específico de "Fase I"/"Fase II" (ver
+// avintData.js:espelharBaseDeAreaGemea e avintEap.js).
+export const AREAS_GEMEAS = [
+  { fase: 'destilaria_fase_1', faseEspelhada: 'destilaria_fase_2', codigoArea: '23', codigoAreaEspelhada: '24' },
+]
+
+export function configAreaGemea(fase) {
+  return AREAS_GEMEAS.find((a) => a.fase === fase) ?? null
+}
+
+/**
+ * Troca o código de área embutido no nome de uma linha de tubulação (ex.:
+ * "P-241710-C1b/215-NR-0-2408" -> "P-231710-C1b/215-NR-0-2308", trocando
+ * TODA ocorrência de `deCodigo` — tanto o sufixo isolado no fim ("-0-24NN")
+ * quanto o embutido no meio do número da linha ("24NNNN") — por
+ * `paraCodigo`. Só usado em tubulação (equipamentos usam a MESMA TAG nas 2
+ * fases, sem tradução — ver item 2.a do pedido). Não mexe no diâmetro no
+ * início do nome (ex. `24" ...`) porque ali o "24" nunca é seguido de mais
+ * dígitos (vem a aspa/espaço).
+ */
+export function traduzirCodigoArea(nome, deCodigo, paraCodigo) {
+  if (!nome) return nome
+  const regex = new RegExp(`(?<![0-9])${deCodigo}(?=\\d{2,})`, 'g')
+  return nome.replace(regex, paraCodigo)
+}
+
+// Exige espaço ANTES do hífen e aspa de polegada DEPOIS do número (ex.:
+// " - 42\"") — assim nunca colide com o hífen "colado" dos segmentos
+// estruturados da própria linha (ex.: "...-0-2308", sem espaço nem aspa).
+const REGEX_SUFIXO_TAMANHO_FINAL = /\s-\s*\d+(?:[.,]\d+)?\s*["″]\s*$/
+const REGEX_SEGMENTO_ISOLAMENTO = /^(NR|\d{2,3}B\d?P?)$/
+
+/**
+ * Normalização BEM mais tolerante que `normalizarChave` — só usada como
+ * ÚLTIMO fallback pra casar nomes de uma linha física entre convenções
+ * DIFERENTES da mesma numeração-base (ex.: baseline antigo da QUALISOLDA,
+ * com suas próprias variações de grafia, contra a base espelhada da nova
+ * Fase II — ver item 2 do pedido de padronização da EAP). Ignora, nessa
+ * ordem: diâmetro no início, aspas/maiúsculas (via chaveSemPrefixoDiametro),
+ * sufixo de tamanho no fim (ex.: ' - 42"'), o segmento de especificação de
+ * isolamento (NR/25B1P/50B1/...) e zeros à esquerda em cada segmento
+ * numérico, e por fim unifica o código de área (23/24) de QUALQUER área
+ * gêmea cadastrada — não só a 23/24 da Destilaria, pra já valer pra
+ * qualquer par novo cadastrado em AREAS_GEMEAS. NUNCA use isto pra decidir
+ * massa ou identidade "oficial" do item (isso é sempre chave_normalizada) —
+ * é só uma rede de segurança de casamento, com risco pequeno de colisão
+ * (2 linhas físicas diferentes, mesma chave flexível) aceito deliberadamente
+ * (ver "Decisões tomadas" no resumo).
+ */
+export function normalizarChaveFlexivel(nome, tipo) {
+  if (tipo === 'equipamento') return normalizarChave(nome, tipo)
+  // O sufixo de tamanho só é reconhecível ANTES de normalizarBase (que já
+  // remove toda aspa de polegada, inclusive a desse sufixo) — por isso
+  // roda em cima do nome CRU, não do resultado de chaveSemPrefixoDiametro.
+  let base = chaveSemPrefixoDiametro((nome ?? '').replace(REGEX_SUFIXO_TAMANHO_FINAL, ''))
+  base = base
+    .split('-')
+    .filter((seg) => !REGEX_SEGMENTO_ISOLAMENTO.test(seg.trim()))
+    .map((seg) => {
+      const t = seg.trim()
+      return /^\d+$/.test(t) ? String(Number(t)) : t
+    })
+    .join('-')
+  for (const area of AREAS_GEMEAS) {
+    base = base.replace(new RegExp(`(?<![0-9])(${area.codigoArea}|${area.codigoAreaEspelhada})(?=\\d{2,})`, 'g'), 'AA')
+  }
+  return base
+}
+
 function fracaoParaNumero(txt) {
   if (txt.includes('/')) {
     const partes = txt.trim().split(/\s+/)

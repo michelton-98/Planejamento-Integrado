@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import Spinner from '../Spinner'
+import UploadArquivo from '../UploadArquivo'
 import {
   ESCOPOS_QUALISOLDA,
   FASES_AVINT,
   PESO_ETAPA_PADRAO,
+  configAreaGemea,
   empresasDaFase,
   escopoEmpresa,
   formatarDataBR,
@@ -20,11 +22,13 @@ import {
   confirmarBaselineQualisolda,
   confirmarEnvioSemanal,
   editarDataEnvio,
+  espelharBaseDeAreaGemea,
   excluirEnvio,
   fetchBaseAtiva,
   fetchDatasQualisoldaAntigas,
   fetchEnvios,
   importarBaseMassas,
+  itensSemBaselineQualisolda,
   montarBaselineQualisolda,
 } from '../../lib/avintData'
 import AvintAlertasPainel from './AvintAlertasPainel'
@@ -77,6 +81,11 @@ export default function AvintInput({ usuario }) {
   const [previa, setPrevia] = useState(null) // { tipo: 'semanal'|'baseline'|'base_massas', ... }
   const [confirmando, setConfirmando] = useState(false)
   const [mensagemSucesso, setMensagemSucesso] = useState(null)
+
+  // Espelhamento de área gêmea (ver pedido "Fase I = Fase II")
+  const areaGemea = configAreaGemea(fase)
+  const [espelhando, setEspelhando] = useState(false)
+  const [relatorioEspelho, setRelatorioEspelho] = useState(null)
 
   const [envios, setEnvios] = useState([])
   const [carregandoEnvios, setCarregandoEnvios] = useState(false)
@@ -268,6 +277,33 @@ export default function AvintInput({ usuario }) {
 
   // --- Processar: Base de massas ------------------------------------------
 
+  /**
+   * Os 2 campos (Carbono/Inox) ficam em zonas de drop SEPARADAS, mas o
+   * usuário pode soltar os 2 arquivos de uma vez em cima de qualquer uma
+   * delas — UploadArquivo não tenta adivinhar sozinho (ver item 1 do
+   * pedido), só repassa a lista pra cá. Distribui pelo nome do arquivo
+   * ("carbono"/"inox" no nome, que é como os memoriais da SB END/QUALISOLDA
+   * já vêm nomeados); sem essas palavras, cai no fallback por ORDEM (1º =
+   * Carbono, 2º = Inox).
+   */
+  function distribuirParBaseMassas(arquivos) {
+    const [a, b] = arquivos
+    const nomeA = a.name.toLowerCase()
+    const nomeB = b.name.toLowerCase()
+    const achaCarbono = (n) => n.includes('carbono')
+    const achaInox = (n) => n.includes('inox')
+    if (achaCarbono(nomeA) || achaInox(nomeB)) {
+      setArquivoCarbono(a)
+      setArquivoInox(b)
+    } else if (achaCarbono(nomeB) || achaInox(nomeA)) {
+      setArquivoCarbono(b)
+      setArquivoInox(a)
+    } else {
+      setArquivoCarbono(a)
+      setArquivoInox(b)
+    }
+  }
+
   async function processarBaseMassas() {
     if (!arquivoCarbono || !arquivoInox) return setErro('Selecione os 2 arquivos (Carbono e Inox/Equipamentos).')
     setProcessando(true)
@@ -305,6 +341,35 @@ export default function AvintInput({ usuario }) {
       setErro(err.message)
     } finally {
       setConfirmando(false)
+    }
+  }
+
+  // --- Espelhar base de área gêmea (ver pedido "Fase I = Fase II") -------
+
+  async function handleEspelharAreaGemea() {
+    if (!areaGemea) return
+    if (
+      !window.confirm(
+        `Gera uma NOVA revisão da base de massas de ${tituloFase(fase)} copiando a base ativa de ${tituloFase(areaGemea.faseEspelhada)} (mesmos itens/massas, nomes traduzidos). Os baselines QUALISOLDA já existentes continuam apontando pra revisão ANTERIOR até você reenviar os memoriais de novo (mesmo escopo/data) — essa é a forma de recalculá-los sobre a base nova. Continuar?`,
+      )
+    )
+      return
+    setEspelhando(true)
+    setErro(null)
+    setRelatorioEspelho(null)
+    try {
+      const novaBase = await espelharBaseDeAreaGemea(fase, usuario)
+      const semBaseline = await itensSemBaselineQualisolda(fase)
+      setRelatorioEspelho({ novaBase, semBaseline })
+      setMensagemSucesso(
+        `Base de massas espelhada com sucesso (revisão ${novaBase.revisao}). Reenvie os 2 memoriais do baseline QUALISOLDA (mesmo escopo/data de antes) pra recalculá-los sobre esta revisão.`,
+      )
+      fetchBaseAtiva(fase).then(setBaseAtiva)
+      recarregarEnvios()
+    } catch (err) {
+      setErro(err.message)
+    } finally {
+      setEspelhando(false)
     }
   }
 
@@ -388,12 +453,7 @@ export default function AvintInput({ usuario }) {
               </div>
               <div>
                 <Rotulo>Arquivo (.xml do MS Project)</Rotulo>
-                <input
-                  type="file"
-                  accept=".xml"
-                  className="block w-full text-sm text-gray-600 file:mr-3 file:rounded-lg file:border-0 file:bg-accent file:px-3 file:py-2 file:text-sm file:font-medium file:text-white dark:text-slate-300"
-                  onChange={(e) => setArquivoXml(e.target.files?.[0] ?? null)}
-                />
+                <UploadArquivo accept=".xml" arquivo={arquivoXml} onArquivoChange={setArquivoXml} />
               </div>
             </div>
             <button
@@ -433,12 +493,7 @@ export default function AvintInput({ usuario }) {
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div>
                   <Rotulo>Memorial do escopo (.xlsx)</Rotulo>
-                  <input
-                    type="file"
-                    accept=".xlsx"
-                    className="block w-full text-sm text-gray-600 file:mr-3 file:rounded-lg file:border-0 file:bg-accent file:px-3 file:py-2 file:text-sm file:font-medium file:text-white dark:text-slate-300"
-                    onChange={(e) => setArquivoBaseline(e.target.files?.[0] ?? null)}
-                  />
+                  <UploadArquivo accept=".xlsx" arquivo={arquivoBaseline} onArquivoChange={setArquivoBaseline} />
                 </div>
                 <div>
                   <Rotulo>Data de referência do memorial (quarta-feira)</Rotulo>
@@ -493,26 +548,34 @@ export default function AvintInput({ usuario }) {
           </div>
         )}
 
+        {tipoEnvio === 'base_massas' && areaGemea && (
+          <div className="mb-4 rounded-xl border border-accent/30 bg-accent/5 p-4 dark:border-accent/40 dark:bg-accent/10">
+            <p className="mb-2 text-sm text-navy dark:text-slate-100">
+              {tituloFase(fase)} é fisicamente igual a {tituloFase(areaGemea.faseEspelhada)} (unidades gêmeas) — a base de massas pode ser
+              gerada copiando item por item da base ativa de {tituloFase(areaGemea.faseEspelhada)}, em vez de reimportar um memorial
+              próprio.
+            </p>
+            <button
+              type="button"
+              disabled={espelhando}
+              onClick={handleEspelharAreaGemea}
+              className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent/90 disabled:opacity-50"
+            >
+              {espelhando ? <Spinner className="h-4 w-4" /> : `Espelhar da ${tituloFase(areaGemea.faseEspelhada)}`}
+            </button>
+          </div>
+        )}
+
         {tipoEnvio === 'base_massas' && (
           <div className="flex flex-col gap-4">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
                 <Rotulo>{fase === 'destilaria_fase_2' ? 'Memorial — Carbono (.xlsx)' : 'Memorial — Interligação de Carbono (.xlsx)'}</Rotulo>
-                <input
-                  type="file"
-                  accept=".xlsx"
-                  className="block w-full text-sm text-gray-600 file:mr-3 file:rounded-lg file:border-0 file:bg-accent file:px-3 file:py-2 file:text-sm file:font-medium file:text-white dark:text-slate-300"
-                  onChange={(e) => setArquivoCarbono(e.target.files?.[0] ?? null)}
-                />
+                <UploadArquivo accept=".xlsx" arquivo={arquivoCarbono} onArquivoChange={setArquivoCarbono} onParDeArquivos={distribuirParBaseMassas} />
               </div>
               <div>
                 <Rotulo>{fase === 'destilaria_fase_2' ? 'Memorial — Inox e Equipamentos (.xlsx)' : 'Memorial — Interligação de Inox e Equipamentos (.xlsx)'}</Rotulo>
-                <input
-                  type="file"
-                  accept=".xlsx"
-                  className="block w-full text-sm text-gray-600 file:mr-3 file:rounded-lg file:border-0 file:bg-accent file:px-3 file:py-2 file:text-sm file:font-medium file:text-white dark:text-slate-300"
-                  onChange={(e) => setArquivoInox(e.target.files?.[0] ?? null)}
-                />
+                <UploadArquivo accept=".xlsx" arquivo={arquivoInox} onArquivoChange={setArquivoInox} onParDeArquivos={distribuirParBaseMassas} />
               </div>
               <div>
                 <Rotulo>Origem (opcional)</Rotulo>
@@ -539,6 +602,8 @@ export default function AvintInput({ usuario }) {
         {erro && <p className="mt-4 text-sm text-alert">{erro}</p>}
         {mensagemSucesso && <p className="mt-4 text-sm text-success">{mensagemSucesso}</p>}
       </Secao>
+
+      {relatorioEspelho && <RelatorioEspelho relatorio={relatorioEspelho} fase={fase} />}
 
       {previa?.tipo === 'semanal' && (
         <Secao titulo="Prévia do envio">
@@ -689,6 +754,36 @@ function Metrica({ rotulo, valor }) {
       <p className="text-lg font-semibold text-navy dark:text-slate-100">{valor}</p>
       <p className="text-[11px] uppercase tracking-wide text-gray-400 dark:text-slate-500">{rotulo}</p>
     </div>
+  )
+}
+
+/** Relatório do espelhamento de área gêmea (ver pedido "Fase I = Fase II", item "me mostre"). */
+function RelatorioEspelho({ relatorio, fase }) {
+  const { novaBase, semBaseline } = relatorio
+  return (
+    <Secao titulo={`Base de massas espelhada — ${tituloFase(fase)}`}>
+      <div className="mb-4 grid grid-cols-2 gap-4 sm:grid-cols-3">
+        <Metrica rotulo="Revisão nova" valor={novaBase.revisao} />
+        <Metrica rotulo="Massa total" valor={novaBase.totais?.geral ? `${formatarKg(novaBase.totais.geral)} kg` : '—'} />
+        <Metrica rotulo="Itens sem baseline QUALISOLDA" valor={semBaseline.length} />
+      </div>
+      <p className="mb-3 text-xs text-gray-500 dark:text-slate-400">
+        Reenvie os memoriais do baseline QUALISOLDA (Tipo de envio "Baseline QUALISOLDA", mesmo escopo/data de antes) pra recalculá-los
+        contra esta revisão — o histórico abaixo ainda mostra os baselines antigos até você reenviar.
+      </p>
+      {semBaseline.length > 0 && (
+        <details className="text-xs text-gray-500 dark:text-slate-400">
+          <summary className="cursor-pointer">Ver itens da base sem nenhum avanço herdado da QUALISOLDA ({semBaseline.length})</summary>
+          <ul className="mt-2 list-disc pl-5">
+            {semBaseline.slice(0, 200).map((i, idx) => (
+              <li key={idx}>
+                {i.nome} ({i.tipo}) — {formatarKg(i.massa)} kg
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </Secao>
   )
 }
 

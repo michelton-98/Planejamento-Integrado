@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { enviarHistogramaEfetivo, parseHistogramaFile } from '../../lib/histogramaData'
 import Card from '../Card'
 import Spinner from '../Spinner'
+import UploadArquivo from '../UploadArquivo'
 
 const CLASSE_CAMPO =
   'rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-400 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100 dark:[color-scheme:dark] dark:disabled:bg-slate-800 dark:disabled:text-slate-500'
@@ -115,7 +116,6 @@ function QuadroCadastrado({ linhas }) {
 export default function HistogramaInput({ linhasTodas, datasDisponiveis, user, profile, onEnviado }) {
   const [dataReferenciaEnvio, setDataReferenciaEnvio] = useState('')
   const [arquivo, setArquivo] = useState(null)
-  const [inputKey, setInputKey] = useState(0)
   const [parseResult, setParseResult] = useState(null)
   const [processando, setProcessando] = useState(false)
   const [enviando, setEnviando] = useState(false)
@@ -124,19 +124,12 @@ export default function HistogramaInput({ linhasTodas, datasDisponiveis, user, p
 
   const [dataVisualizacao, setDataVisualizacao] = useState(() => datasDisponiveis[0] ?? '')
 
-  async function handleArquivoChange(event) {
-    const selecionado = event.target.files?.[0] ?? null
+  async function handleArquivoChange(selecionado) {
     setErro(null)
     setSucesso(null)
     setParseResult(null)
     setArquivo(selecionado)
     if (!selecionado) return
-
-    if (!selecionado.name.toLowerCase().endsWith('.csv')) {
-      setErro('Selecione um arquivo .csv.')
-      setArquivo(null)
-      return
-    }
 
     setProcessando(true)
     try {
@@ -175,7 +168,6 @@ export default function HistogramaInput({ linhasTodas, datasDisponiveis, user, p
       setSucesso(`Efetivo enviado para ${formatarDataBR(dataReferenciaEnvio)} (${linhasEnviadas.length} linhas).`)
       setArquivo(null)
       setParseResult(null)
-      setInputKey((atual) => atual + 1)
     } catch (err) {
       setErro(err.message)
     } finally {
@@ -200,16 +192,10 @@ export default function HistogramaInput({ linhasTodas, datasDisponiveis, user, p
               />
             </label>
 
-            <label className="flex flex-col gap-1 text-sm text-gray-600 dark:text-slate-300">
+            <div className="flex flex-col gap-1 text-sm text-gray-600 dark:text-slate-300">
               Arquivo (.csv)
-              <input
-                key={inputKey}
-                type="file"
-                accept=".csv,text/csv"
-                onChange={handleArquivoChange}
-                className="rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-900 file:mr-3 file:rounded file:border-0 file:bg-accent file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white hover:file:bg-accent/90 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100"
-              />
-            </label>
+              <UploadArquivo accept=".csv,text/csv" arquivo={arquivo} onArquivoChange={handleArquivoChange} />
+            </div>
           </div>
 
           <p className="text-xs text-gray-400 dark:text-slate-500">

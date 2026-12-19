@@ -1,13 +1,12 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { parseObrasEscoposFile } from '../../lib/obrasEscoposParser'
 import { aplicarImportacaoObras } from '../../lib/obrasEscoposData'
 import Spinner from '../Spinner'
 import Card from '../Card'
+import UploadArquivo from '../UploadArquivo'
 
 export default function ObrasEscoposImport({ onImportado }) {
-  const fileInputRef = useRef(null)
-
-  const [fileName, setFileName] = useState('')
+  const [arquivo, setArquivo] = useState(null)
   const [rows, setRows] = useState([])
   const [parseError, setParseError] = useState(null)
   const [parsing, setParsing] = useState(false)
@@ -19,11 +18,10 @@ export default function ObrasEscoposImport({ onImportado }) {
   const invalidRows = rows.filter((row) => row.erro)
   const linhasParaRevisar = validRows.filter((row) => !row.statusReconhecido)
 
-  async function handleFileChange(event) {
-    const file = event.target.files?.[0]
+  async function handleFileChange(file) {
+    setArquivo(file)
     if (!file) return
 
-    setFileName(file.name)
     setRows([])
     setParseError(null)
     setSubmitMessage(null)
@@ -52,8 +50,7 @@ export default function ObrasEscoposImport({ onImportado }) {
         text: `${criadas} obra(s) criada(s), ${atualizadas} atualizada(s).`,
       })
       setRows([])
-      setFileName('')
-      if (fileInputRef.current) fileInputRef.current.value = ''
+      setArquivo(null)
       onImportado?.()
     } catch (error) {
       setSubmitMessage({ type: 'error', text: error.message })
@@ -67,19 +64,8 @@ export default function ObrasEscoposImport({ onImportado }) {
       <h3 className="mb-4 text-base font-semibold text-navy dark:text-slate-100">Escopos - Rondonópolis</h3>
 
       <Card faixaCor="#12263f" categoria="Importação" className="mb-6" contentClassName="p-4">
-        <label htmlFor="arquivo-obras" className="mb-1 block text-sm font-medium text-gray-700 dark:text-slate-300">
-          Planilha .xlsx com as colunas "Obra" e "Status" (máx. 15 MB)
-        </label>
-        <input
-          id="arquivo-obras"
-          ref={fileInputRef}
-          type="file"
-          accept=".xlsx"
-          onChange={handleFileChange}
-          disabled={ocupado}
-          className="block w-full text-sm text-gray-700 file:mr-4 file:rounded-md file:border-0 file:bg-accent file:px-4 file:py-2 file:text-sm file:font-medium file:text-white hover:file:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-300"
-        />
-        {fileName && <p className="mt-2 text-sm text-gray-500 dark:text-slate-400">Arquivo selecionado: {fileName}</p>}
+        <p className="mb-1 block text-sm font-medium text-gray-700 dark:text-slate-300">Planilha .xlsx com as colunas "Obra" e "Status" (máx. 15 MB)</p>
+        <UploadArquivo accept=".xlsx" arquivo={arquivo} onArquivoChange={handleFileChange} disabled={ocupado} />
       </Card>
 
       {parsing && (

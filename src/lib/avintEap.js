@@ -13,6 +13,7 @@
 // da Fase II (SB END reaproveita a numeração) e caímos num fallback por
 // prefixo/descrição só quando não casa (ver item 2 do pedido original).
 import eapFaseIIDados from './avintEapFaseIIDados.json'
+import { configAreaGemea, traduzirCodigoArea } from './avintConfig'
 
 const REGEX_ACENTOS_NFD = /[̀-ͯ]/g
 
@@ -168,7 +169,25 @@ export const FASE_I_PREFIXO_SISTEMA = {
 // "OUTROS".
 const REGEX_PREFIXO_TAG_EQUIPAMENTO = /^[A-Z]{1,3}$/
 
-export function classificarTubulacaoFaseI(item) {
+/**
+ * Fase I agora é um ESPELHO da base ativa da Fase II (ver pedido "Fase I =
+ * Fase II"/avintData.js:espelharBaseDeAreaGemea): a linha já nasce com o
+ * nome da Fase II traduzido pro código de área da Fase I (23xx), então dá
+ * pra "destraduzir" e casar pela MESMA tabela exata da Fase II — 100%
+ * determinístico, sem fallback nenhum (nada cai em "Outros"). Só recorre
+ * ao fallback por prefixo/descrição se a fase não tiver área gêmea
+ * cadastrada (`configAreaGemea`) ou, por algum motivo, a linha espelhada
+ * não bater (defensivo — não deveria acontecer numa base 100% espelhada).
+ */
+export function classificarTubulacaoFaseI(item, fase = 'destilaria_fase_1') {
+  const areaGemea = configAreaGemea(fase)
+  if (areaGemea) {
+    const nomeEspelhado = traduzirCodigoArea(item.nome, areaGemea.codigoArea, areaGemea.codigoAreaEspelhada)
+    const mapa = eapFaseIIDados[item.material]?.tubulacao ?? {}
+    const sistema = mapa[chaveLinhaEstrita(nomeEspelhado)]
+    if (sistema) return { sistema, origem: 'espelho' }
+  }
+
   const prefixo = extrairPrefixoFluido(item.nome)
   let sistema = prefixo ? FASE_I_PREFIXO_SISTEMA[item.material]?.[prefixo] : null
   if (!sistema && item.material === 'inox' && prefixo && REGEX_PREFIXO_TAG_EQUIPAMENTO.test(prefixo)) {
@@ -277,5 +296,5 @@ export function classificarEquipamento(fase, item, overrideDuplicata) {
 }
 
 export function classificarTubulacao(fase, item) {
-  return fase === 'destilaria_fase_2' ? classificarTubulacaoFaseII(item) : classificarTubulacaoFaseI(item)
+  return fase === 'destilaria_fase_2' ? classificarTubulacaoFaseII(item) : classificarTubulacaoFaseI(item, fase)
 }

@@ -1,18 +1,18 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { useAuth } from '../lib/AuthContext'
 import { supabase } from '../lib/supabaseClient'
 import { parseRdoFile } from '../lib/rdoImportParser'
 import Spinner from '../components/Spinner'
 import Card from '../components/Card'
+import UploadArquivo from '../components/UploadArquivo'
 import ObrasEscoposImport from '../components/input/ObrasEscoposImport'
 import ObrasEscoposTable from '../components/input/ObrasEscoposTable'
 import RdosSemObra from '../components/input/RdosSemObra'
 
 export default function Input() {
   const { user } = useAuth()
-  const fileInputRef = useRef(null)
 
-  const [fileName, setFileName] = useState('')
+  const [arquivo, setArquivo] = useState(null)
   const [rows, setRows] = useState([])
   const [parseError, setParseError] = useState(null)
   const [parsing, setParsing] = useState(false)
@@ -35,11 +35,10 @@ export default function Input() {
   const validRows = rows.filter((row) => row.erros.length === 0)
   const invalidRows = rows.filter((row) => row.erros.length > 0)
 
-  async function handleFileChange(event) {
-    const file = event.target.files?.[0]
+  async function handleFileChange(file) {
+    setArquivo(file)
     if (!file) return
 
-    setFileName(file.name)
     setRows([])
     setParseError(null)
     setSubmitMessage(null)
@@ -129,8 +128,7 @@ export default function Input() {
       text: `Dados substituídos: ${payload.length} relatório(s) importado(s).`,
     })
     setRows([])
-    setFileName('')
-    if (fileInputRef.current) fileInputRef.current.value = ''
+    setArquivo(null)
     setRefreshToken((atual) => atual + 1)
   }
 
@@ -140,21 +138,8 @@ export default function Input() {
         <h2 className="mb-6 text-lg font-semibold text-navy dark:text-slate-100">Importar RDOs</h2>
 
         <Card faixaCor="#12263f" categoria="Importação" className="mb-6" contentClassName="p-4">
-          <label htmlFor="arquivo" className="mb-1 block text-sm font-medium text-gray-700 dark:text-slate-300">
-            Arquivo .csv ou .xlsx (máx. 15 MB)
-          </label>
-          <input
-            id="arquivo"
-            ref={fileInputRef}
-            type="file"
-            accept=".csv,.xlsx"
-            onChange={handleFileChange}
-            disabled={ocupado}
-            className="block w-full text-sm text-gray-700 file:mr-4 file:rounded-md file:border-0 file:bg-accent file:px-4 file:py-2 file:text-sm file:font-medium file:text-white hover:file:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-300"
-          />
-          {fileName && (
-            <p className="mt-2 text-sm text-gray-500 dark:text-slate-400">Arquivo selecionado: {fileName}</p>
-          )}
+          <p className="mb-1 block text-sm font-medium text-gray-700 dark:text-slate-300">Arquivo .csv ou .xlsx (máx. 15 MB)</p>
+          <UploadArquivo accept=".csv,.xlsx" arquivo={arquivo} onArquivoChange={handleFileChange} disabled={ocupado} />
         </Card>
 
         {parsing && (

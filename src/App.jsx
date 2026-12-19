@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { AuthProvider } from './lib/AuthContext'
 import { ThemeProvider, useTheme } from './lib/ThemeContext'
@@ -36,7 +37,26 @@ function AppLayout({ children }) {
   )
 }
 
+// Fora de uma área de upload (UploadArquivo.jsx), soltar um arquivo no
+// navegador faz o Chrome/Edge abrir o arquivo numa aba nova (comportamento
+// padrão do <body>) — bloqueado aqui, 1 vez, pro app inteiro (ver item 1 do
+// pedido de drag-and-drop). Dentro de uma área de upload, o preventDefault
+// do próprio componente já cuida do drop em si; isto é só a rede de
+// segurança pro resto da página.
+function useBloquearDropPadrao() {
+  useEffect(() => {
+    const bloquear = (e) => e.preventDefault()
+    window.addEventListener('dragover', bloquear)
+    window.addEventListener('drop', bloquear)
+    return () => {
+      window.removeEventListener('dragover', bloquear)
+      window.removeEventListener('drop', bloquear)
+    }
+  }, [])
+}
+
 function App() {
+  useBloquearDropPadrao()
   return (
     <ThemeProvider>
       <AuthProvider>
