@@ -32,6 +32,14 @@ export function construirIndiceBase(itensBase) {
       if (!porChaveSemPrefixo.has(chaveSemPrefixo)) porChaveSemPrefixo.set(chaveSemPrefixo, item)
     }
   }
+  // TAG duplicada (ex.: "E-708" = Evaporador-torre 110,5t + Plataforma
+  // 5,3t, ver item 5 do pedido de padronização da EAP): ordena os
+  // candidatos por massa DECRESCENTE, não pela ordem de chegada no banco —
+  // o 1º candidato (maior massa) é quem qualquer CR de outra empresa que
+  // só mande a TAG "pelada" deve casar (o item "principal" daquela TAG).
+  for (const candidatos of porChave.values()) {
+    if (candidatos.length > 1) candidatos.sort((a, b) => (b.massa_kg ?? 0) - (a.massa_kg ?? 0))
+  }
   return { porChave, porChaveSemPrefixo }
 }
 
@@ -48,10 +56,28 @@ export function construirIndiceBase(itensBase) {
  * comportamento idêntico ao de antes pra TAGs sem duplicata (o caso
  * imensamente mais comum).
  */
-export function casarItem(indiceBase, nomeOuTag, tipo, usoPorChave) {
+export function casarItem(indiceBase, nomeOuTag, tipo, usoPorChave, contexto) {
   const chave = normalizarChave(nomeOuTag, tipo)
   const candidatos = indiceBase.porChave.get(chave)
   if (candidatos && candidatos.length > 0) {
+    // `contexto.massaReferencia` (ex.: peso_total do registro ANTIGO da
+    // QUALISOLDA, ver montarBaselineQualisolda): com TAG duplicada, casa
+    // pelo candidato de massa mais PRÓXIMA, não pela ordem de leitura do
+    // arquivo — mais confiável (o arquivo original já carrega a massa de
+    // cada ocorrência) e sobrevive a arquivos que não listem as ocorrências
+    // na mesma ordem da base (ver item 5 do pedido de padronização da EAP).
+    if (candidatos.length > 1 && contexto?.massaReferencia !== null && contexto?.massaReferencia !== undefined) {
+      let melhor = candidatos[0]
+      let menorDiff = Math.abs((melhor.massa_kg ?? 0) - contexto.massaReferencia)
+      for (const candidato of candidatos.slice(1)) {
+        const diff = Math.abs((candidato.massa_kg ?? 0) - contexto.massaReferencia)
+        if (diff < menorDiff) {
+          melhor = candidato
+          menorDiff = diff
+        }
+      }
+      return melhor
+    }
     const indice = usoPorChave ? (usoPorChave.get(chave) ?? 0) : 0
     if (usoPorChave) usoPorChave.set(chave, indice + 1)
     return candidatos[Math.min(indice, candidatos.length - 1)]

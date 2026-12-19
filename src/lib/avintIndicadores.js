@@ -88,17 +88,32 @@ function estadoItemEtapa(porEmpresa, dataISO, baselinePercentual) {
   let consideradoAtual = 0
   let previstoAtual = null
   let empresaMax = null
+  // `empresas`/`ultimoEnvio`: pras colunas "Empresa(s)"/"Último envio" da
+  // aba Fluxos (ver padronização da EAP) — todas as empresas com algum
+  // envio ≤ data (não só a de maior %) e a data mais recente entre elas.
+  const empresas = []
+  let ultimoEnvio = null
   for (const [empresa, lista] of porEmpresa) {
     const evento = ultimoAte(lista, dataISO)
     if (!evento) continue
+    if (!ultimoEnvio || evento.data > ultimoEnvio) ultimoEnvio = evento.data
+    if (evento.considerado > 0) empresas.push({ empresa, percentual: evento.considerado, data: evento.data })
     if (evento.considerado > consideradoAtual) {
       consideradoAtual = evento.considerado
       empresaMax = empresa
     }
     if (evento.previsto !== null) previstoAtual = Math.max(previstoAtual ?? 0, evento.previsto)
   }
+  // Baseline QUALISOLDA (Fase I) entra na lista de "empresas" só quando é
+  // ele quem está "segurando" o % físico (nenhuma empresa atual já alcançou
+  // o mesmo patamar) — senão a QUALISOLDA apareceria pra sempre mesmo
+  // depois de superada, confundindo a coluna "Empresa(s)".
+  if ((baselinePercentual ?? 0) > 0 && (baselinePercentual ?? 0) >= consideradoAtual) {
+    empresas.push({ empresa: 'QUALISOLDA (baseline)', percentual: baselinePercentual, data: null })
+  }
+  empresas.sort((a, b) => b.percentual - a.percentual)
   const final = baselinePercentual !== undefined ? combinarComBaseline(baselinePercentual, consideradoAtual) : consideradoAtual
-  return { percentualFinal: final, percentualAtual: consideradoAtual, percentualPrevisto: previstoAtual, empresaMax }
+  return { percentualFinal: final, percentualAtual: consideradoAtual, percentualPrevisto: previstoAtual, empresaMax, empresas, ultimoEnvio }
 }
 
 function massaDaEtapa(item, etapa) {
@@ -182,6 +197,8 @@ export function calcularSnapshot({ itens, linhasDoTempo, baselineLinhasDoTempo }
         percentualReportado: estado.percentualAtual,
         percentualPrevisto: estado.percentualPrevisto,
         empresaMax: estado.empresaMax,
+        empresas: estado.empresas,
+        ultimoEnvio: estado.ultimoEnvio,
       })
     }
   }

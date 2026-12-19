@@ -544,7 +544,7 @@ export async function montarBaselineQualisolda(escopo, dataReferencia, baseItens
   const escopoAntigo = ESCOPOS_QUALISOLDA.find((e) => e.chave === escopo)?.escopoAntigo
   if (!escopoAntigo) throw new Error(`Escopo desconhecido: "${escopo}".`)
 
-  const indiceBase = construirIndiceBase(baseItens.map((i) => ({ id: i.id, nome: i.nome, tipo: i.tipo })))
+  const indiceBase = construirIndiceBase(baseItens.map((i) => ({ id: i.id, nome: i.nome, tipo: i.tipo, massa_kg: i.massa_kg })))
   const usoPorChave = new Map()
 
   const { data: arquivo } = await supabase
@@ -576,7 +576,10 @@ export async function montarBaselineQualisolda(escopo, dataReferencia, baseItens
 
   const { data: itensEquip } = await supabase.from('avanco_itens_equipamento').select('*').eq('arquivo_id', arquivo.id)
   for (const item of itensEquip ?? []) {
-    const encontrado = casarItem(indiceBase, item.tag, 'equipamento', usoPorChave)
+    // TAG duplicada (ex. "E-708"): casa pela massa do próprio registro
+    // antigo, não pela ordem de leitura — ver item 5 do pedido de
+    // padronização da EAP / comentário em casarItem (avintRegras.js).
+    const encontrado = casarItem(indiceBase, item.tag, 'equipamento', usoPorChave, { massaReferencia: Number(item.peso_total) || null })
     linhas.push({
       itemId: encontrado?.id ?? null,
       nomeOriginal: item.tag,
