@@ -74,6 +74,37 @@ async function inserirEmLotes(tabela, linhas) {
   }
 }
 
+// --- Busca paginada (ver bug achado testando o espelhamento Fase I/Fase
+//     II: PostgREST tem um limite padrão de linhas por resposta —
+//     ~1000 — e um `.select('*').in('envio_id', [...]).` sem paginação
+//     volta SILENCIOSAMENTE truncado quando a soma dos itens dos envios
+//     ativos passa disso (ex.: os 2 baselines da Fase I somados já têm
+//     1.407 linhas). O corte não dá erro — só omite linhas aleatórias
+//     (sem ORDER BY, a ordem devolvida não é estável), e no snapshot isso
+//     aparecia como massa de EQUIPAMENTOS baseline sumindo quase inteira
+//     num carregamento e voltando no outro. Usado em toda busca de
+//     avint_envio_itens por uma lista de envio_id — ver fetchDadosIndicadoresFase/itensSemBaselineQualisolda.
+const TAMANHO_PAGINA_SELECT = 1000
+
+async function selecionarTudoEmLotes(montarQuery) {
+  // `.order('id')` é OBRIGATÓRIO aqui: LIMIT/OFFSET (".range()") sem ORDER
+  // BY não tem ordem garantida entre chamadas pelo padrão SQL — sem isso,
+  // 2 páginas seguidas podem repetir ou pular linhas (achado testando: o
+  // mesmo carregamento voltava com conjuntos diferentes de linha em
+  // recarregamentos seguidos, nada reproduzível). `id` existe em toda
+  // tabela daqui (uuid primary key).
+  let offset = 0
+  const tudo = []
+  for (;;) {
+    const { data, error } = await montarQuery().order('id', { ascending: true }).range(offset, offset + TAMANHO_PAGINA_SELECT - 1)
+    if (error) throw error
+    tudo.push(...(data ?? []))
+    if (!data || data.length < TAMANHO_PAGINA_SELECT) break
+    offset += TAMANHO_PAGINA_SELECT
+  }
+  return tudo
+}
+
 function totaisPorCategoria(itens) {
   const totais = { tubulacao: 0, suporte: 0, equipamento: 0, geral: 0 }
   for (const item of itens) {
@@ -167,9 +198,8 @@ export async function fetchDadosIndicadoresFase(fase) {
   const idsEnvios = enviosSemanais.map((e) => e.id)
   const itensPorEnvio = new Map()
   if (idsEnvios.length > 0) {
-    const { data, error } = await supabase.from('avint_envio_itens').select('*').in('envio_id', idsEnvios)
-    if (error) throw error
-    for (const linha of data ?? []) {
+    const data = await selecionarTudoEmLotes(() => supabase.from('avint_envio_itens').select('*').in('envio_id', idsEnvios))
+    for (const linha of data) {
       if (!itensPorEnvio.has(linha.envio_id)) itensPorEnvio.set(linha.envio_id, [])
       itensPorEnvio.get(linha.envio_id).push(linha)
     }
@@ -187,9 +217,8 @@ export async function fetchDadosIndicadoresFase(fase) {
   const itensPorEnvioBaseline = new Map()
   if (faseTemBaseline(fase) && enviosBaseline.length > 0) {
     const idsBaseline = enviosBaseline.map((e) => e.id)
-    const { data, error } = await supabase.from('avint_envio_itens').select('*').in('envio_id', idsBaseline)
-    if (error) throw error
-    for (const linha of data ?? []) {
+    const data = await selecionarTudoEmLotes(() => supabase.from('avint_envio_itens').select('*').in('envio_id', idsBaseline))
+    for (const linha of data) {
       if (!itensPorEnvioBaseline.has(linha.envio_id)) itensPorEnvioBaseline.set(linha.envio_id, [])
       itensPorEnvioBaseline.get(linha.envio_id).push(linha)
     }
@@ -262,13 +291,9 @@ async function gerarAlertasDoEnvio({ envio, linhas, fase }) {
   const idsOutros = outrosEnvios.map((e) => e.id)
   let itensOutros = []
   if (idsOutros.length > 0) {
-    const { data, error: erroItens } = await supabase
-      .from('avint_envio_itens')
-      .select('envio_id, item_id, etapa, percentual_considerado')
-      .in('envio_id', idsOutros)
-      .not('item_id', 'is', null)
-    if (erroItens) throw erroItens
-    itensOutros = data ?? []
+    itensOutros = await selecionarTudoEmLotes(() =>
+      supabase.from('avint_envio_itens').select('envio_id, item_id, etapa, percentual_considerado').in('envio_id', idsOutros).not('item_id', 'is', null),
+    )
   }
   const envioPorId = new Map(outrosEnvios.map((e) => [e.id, e]))
 
@@ -745,8 +770,8 @@ export async function itensSemBaselineQualisolda(fase) {
   const idsEnvios = (envios ?? []).map((e) => e.id)
   if (idsEnvios.length === 0) return baseAtiva.itens.map((i) => ({ nome: i.nome, tipo: i.tipo, massa: i.massa_kg }))
 
-  const { data: itensCasados } = await supabase.from('avint_envio_itens').select('item_id').in('envio_id', idsEnvios).not('item_id', 'is', null)
-  const idsComBaseline = new Set((itensCasados ?? []).map((l) => l.item_id).filter((id) => idsBase.has(id)))
+  const itensCasados = await selecionarTudoEmLotes(() => supabase.from('avint_envio_itens').select('item_id').in('envio_id', idsEnvios).not('item_id', 'is', null))
+  const idsComBaseline = new Set(itensCasados.map((l) => l.item_id).filter((id) => idsBase.has(id)))
 
   return baseAtiva.itens.filter((i) => !idsComBaseline.has(i.id)).map((i) => ({ nome: i.nome, tipo: i.tipo, massa: i.massa_kg }))
 }

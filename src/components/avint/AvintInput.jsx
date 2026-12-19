@@ -346,6 +346,20 @@ export default function AvintInput({ usuario }) {
 
   // --- Espelhar base de área gêmea (ver pedido "Fase I = Fase II") -------
 
+  async function handleVerificarCobertura() {
+    setEspelhando(true)
+    setErro(null)
+    setRelatorioEspelho(null)
+    try {
+      const semBaseline = await itensSemBaselineQualisolda(fase)
+      setRelatorioEspelho({ novaBase: baseAtiva?.base ?? null, semBaseline })
+    } catch (err) {
+      setErro(err.message)
+    } finally {
+      setEspelhando(false)
+    }
+  }
+
   async function handleEspelharAreaGemea() {
     if (!areaGemea) return
     if (
@@ -555,14 +569,26 @@ export default function AvintInput({ usuario }) {
               gerada copiando item por item da base ativa de {tituloFase(areaGemea.faseEspelhada)}, em vez de reimportar um memorial
               próprio.
             </p>
-            <button
-              type="button"
-              disabled={espelhando}
-              onClick={handleEspelharAreaGemea}
-              className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent/90 disabled:opacity-50"
-            >
-              {espelhando ? <Spinner className="h-4 w-4" /> : `Espelhar da ${tituloFase(areaGemea.faseEspelhada)}`}
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={espelhando}
+                onClick={handleEspelharAreaGemea}
+                className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent/90 disabled:opacity-50"
+              >
+                {espelhando ? <Spinner className="h-4 w-4" /> : `Espelhar da ${tituloFase(areaGemea.faseEspelhada)}`}
+              </button>
+              {baseAtiva && (
+                <button
+                  type="button"
+                  disabled={espelhando}
+                  onClick={handleVerificarCobertura}
+                  className="rounded-lg border border-gray-300 px-4 py-2 text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-50 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  {espelhando ? <Spinner className="h-4 w-4" /> : 'Verificar cobertura do baseline QUALISOLDA'}
+                </button>
+              )}
+            </div>
           </div>
         )}
 
