@@ -12,9 +12,11 @@ import {
   resolverDuplicatasEquipamento,
 } from '../../lib/avintEap'
 import {
+  CATEGORIA_EQUIP_LABEL,
   FAIXA_LABEL,
   FASES_AVINT,
   MATERIAL_LABEL,
+  categoriaEquipamentoEfetiva,
   empresasDaFase,
   formatarDataBR,
   formatarKg,
@@ -98,6 +100,10 @@ function construirArvore(fase, itens, snapshot, chavesComAlerta) {
       tipo: 'leaf',
       chave: `${item.id}|${etapa}`,
       titulo: item.tipo === 'suporte' ? `Suportes (${MATERIAL_LABEL[item.material] ?? item.material})` : (tagExibicao ?? item.nome),
+      // Selo "Condensador Evaporativo" no item — a categoria nova só afeta
+      // Visão Geral/indicadores, não a família da EAP (ver pedido "Empresa
+      // Citrotec", item 1: E-720 continua em TROCADORES DE CALOR).
+      categoriaBadge: item.tipo === 'equipamento' && categoriaEquipamentoEfetiva(item) === 'condensador_evaporativo' ? CATEGORIA_EQUIP_LABEL.condensador_evaporativo : null,
       item,
       etapa,
       diametro: item.diametro,
@@ -261,6 +267,11 @@ function No({ no, nivel, forcarAberto }) {
           <span className="truncate text-gray-700 dark:text-slate-300" title={no.titulo}>
             {no.titulo}
           </span>
+          {no.categoriaBadge && (
+            <span className="shrink-0 rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">
+              {no.categoriaBadge}
+            </span>
+          )}
         </div>
         <span className="text-xs text-gray-400">{no.diametro ? `∅${no.diametro}"` : '—'}</span>
         <span className="text-right text-xs text-gray-400">{formatarKg(no.massaEtapa)} kg</span>

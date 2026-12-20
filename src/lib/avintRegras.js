@@ -5,7 +5,15 @@
 // "numa função única e documentada, fácil de trocar no futuro" — ficam
 // fáceis de testar isoladamente (ver scripts de teste em tmp-referencia/,
 // fora do Git) e fáceis de achar quando a regra precisar mudar.
-import { chaveSemPrefixoDiametro, escopoEmpresa, normalizarChave, normalizarChaveFlexivel, percentualConsiderado } from './avintConfig'
+import {
+  categoriaEquipamentoEfetiva,
+  chaveSemPrefixoDiametro,
+  empresaCobreEquipamento,
+  escopoEmpresa,
+  normalizarChave,
+  normalizarChaveFlexivel,
+  percentualConsiderado,
+} from './avintConfig'
 
 // --- Índice da base de massas (casamento por chave) ---------------------
 
@@ -130,7 +138,11 @@ export function processarLinhasEnvio(linhasBrutas, { indiceBase, pesoFabricacao,
 
     let foraDeEscopo = false
     if (escopo) {
-      if (bruto.tipo === 'equipamento') foraDeEscopo = !escopo.equipamentos
+      // Equipamento: escopo pode ser restrito por TAG (ex.: CITROTEC só
+      // cobre E-720; SB END/QUALISOLDA cobrem tudo EXCETO E-720 — ver
+      // empresaCobreEquipamento/AVINT_ESCOPO_EMPRESAS, pedido "Empresa
+      // Citrotec").
+      if (bruto.tipo === 'equipamento') foraDeEscopo = !empresaCobreEquipamento(escopo, normalizarChave(bruto.nomeOriginal, 'equipamento'))
       else if (bruto.material) foraDeEscopo = !escopo.materiais.includes(bruto.material)
     }
 
@@ -146,7 +158,12 @@ export function processarLinhasEnvio(linhasBrutas, { indiceBase, pesoFabricacao,
           ? item.massa_kg
           : 0
         : item.massa_kg * (pesoEtapa[bruto.etapa] ?? 0)
-    const massaRealizadaKg = massaEtapaKg !== null ? massaEtapaKg * (considerado / 100) : null
+    // Item fora do escopo da empresa NÃO conta pro avanço (só gera o alerta
+    // "fora de escopo" — ver gerarAlertasDoEnvio em avintData.js): zera o %
+    // considerado/massa realizada aqui, na origem, pra garantir que nenhum
+    // consumidor (indicadores, PDF, Fluxos) precise repetir esse filtro.
+    const percentualConsideradoFinal = foraDeEscopo ? 0 : considerado
+    const massaRealizadaKg = massaEtapaKg !== null ? massaEtapaKg * (percentualConsideradoFinal / 100) : null
 
     linhas.push({
       itemId: item?.id ?? null,
@@ -156,7 +173,7 @@ export function processarLinhasEnvio(linhasBrutas, { indiceBase, pesoFabricacao,
       material: bruto.material,
       etapa: bruto.etapa,
       percentualReportado,
-      percentualConsiderado: considerado,
+      percentualConsiderado: percentualConsideradoFinal,
       percentualPrevisto: bruto.percentualPrevisto ?? null,
       massaEtapaKg,
       massaRealizadaKg,
@@ -244,8 +261,13 @@ const CATEGORIAS_BASELINE = [
   { chave: 'tubulacao_carbono', titulo: 'Tubulação Carbono', bate: (i) => i.tipo === 'tubulacao' && i.material === 'carbono' },
   { chave: 'tubulacao_inox', titulo: 'Tubulação Inox', bate: (i) => i.tipo === 'tubulacao' && i.material === 'inox' },
   { chave: 'suportes', titulo: 'Suportes', bate: (i) => i.tipo === 'suporte' },
-  { chave: 'torres', titulo: 'Torres', bate: (i) => i.tipo === 'equipamento' && i.categoria_equipamento === 'torre' },
-  { chave: 'demais_equipamentos', titulo: 'Demais equipamentos', bate: (i) => i.tipo === 'equipamento' && i.categoria_equipamento === 'equipamento' },
+  { chave: 'torres', titulo: 'Torres', bate: (i) => i.tipo === 'equipamento' && categoriaEquipamentoEfetiva(i) === 'torre' },
+  {
+    chave: 'condensador_evaporativo',
+    titulo: 'Condensador Evaporativo',
+    bate: (i) => i.tipo === 'equipamento' && categoriaEquipamentoEfetiva(i) === 'condensador_evaporativo',
+  },
+  { chave: 'demais_equipamentos', titulo: 'Demais equipamentos', bate: (i) => i.tipo === 'equipamento' && categoriaEquipamentoEfetiva(i) === 'equipamento' },
 ]
 
 function massaDaEtapaItem(item, etapa) {

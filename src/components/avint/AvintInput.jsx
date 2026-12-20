@@ -3,6 +3,7 @@ import Spinner from '../Spinner'
 import UploadArquivo from '../UploadArquivo'
 import {
   ESCOPOS_QUALISOLDA,
+  ETAPAS,
   FASES_AVINT,
   PESO_ETAPA_PADRAO,
   configAreaGemea,
@@ -29,12 +30,14 @@ import {
   fetchEnvios,
   importarBaseMassas,
   itensSemBaselineQualisolda,
+  lancarAvancoManual,
   montarBaselineQualisolda,
 } from '../../lib/avintData'
 import AvintAlertasPainel from './AvintAlertasPainel'
 
 const TIPOS_ENVIO = [
   { chave: 'semanal', titulo: 'Avanço semanal (XML do MS Project)' },
+  { chave: 'manual', titulo: 'Lançamento manual por item (admin)' },
   { chave: 'baseline_qualisolda', titulo: 'Baseline QUALISOLDA', soFase: 'destilaria_fase_1' },
   { chave: 'base_massas', titulo: 'Base de massas (MC)' },
 ]
@@ -66,6 +69,13 @@ export default function AvintInput({ usuario }) {
   const [arquivoCarbono, setArquivoCarbono] = useState(null)
   const [arquivoInox, setArquivoInox] = useState(null)
   const [origemBase, setOrigemBase] = useState('')
+
+  // Lançamento manual por item (ver pedido "Empresa Citrotec", item 3)
+  const [manualBusca, setManualBusca] = useState('')
+  const [manualItem, setManualItem] = useState(null)
+  const [manualEtapa, setManualEtapa] = useState('montagem')
+  const [manualPercentual, setManualPercentual] = useState('100')
+  const [manualObservacao, setManualObservacao] = useState('')
 
   // Baseline QUALISOLDA (item 1.6/2; por escopo — ver migration 0032)
   const [escopoBaseline, setEscopoBaseline] = useState(ESCOPOS_QUALISOLDA[0].chave)
@@ -198,6 +208,42 @@ export default function AvintInput({ usuario }) {
     }
   }
 
+  // --- Lançamento manual por item (ver pedido "Empresa Citrotec") --------
+
+  const resultadosManual = useMemo(() => {
+    const termo = manualBusca.trim().toUpperCase()
+    if (!termo || !baseAtiva) return []
+    return baseAtiva.itens.filter((i) => i.nome.toUpperCase().includes(termo)).slice(0, 20)
+  }, [manualBusca, baseAtiva])
+
+  async function handleLancarManual() {
+    if (!manualItem) return setErro('Busque e selecione um item (TAG/linha) antes de lançar.')
+    if (!window.confirm(`Lançar ${manualPercentual}% (${manualEtapa}) em "${manualItem.nome}" para ${empresa}, ref. ${formatarDataBR(dataReferencia)}?`)) return
+    setConfirmando(true)
+    setErro(null)
+    try {
+      await lancarAvancoManual({
+        fase,
+        empresa,
+        dataReferencia,
+        item: manualItem,
+        etapa: manualEtapa,
+        percentual: manualPercentual,
+        observacao: manualObservacao,
+        usuario,
+      })
+      setMensagemSucesso(`Lançamento manual registrado com sucesso (${empresa} — ${manualItem.nome}).`)
+      setManualBusca('')
+      setManualItem(null)
+      setManualObservacao('')
+      recarregarEnvios()
+    } catch (err) {
+      setErro(err.message)
+    } finally {
+      setConfirmando(false)
+    }
+  }
+
   // --- Processar: Baseline QUALISOLDA (por escopo — ver item 1 do pedido
   //     de ajuste/migration 0032) ------------------------------------------
 
@@ -239,7 +285,7 @@ export default function AvintInput({ usuario }) {
     setProcessando(true)
     setErro(null)
     try {
-      const { linhas, dataReferenciaReal } = await montarBaselineQualisolda(escopoBaseline, dataQualisolda, baseAtiva.itens)
+      const { linhas, dataReferenciaReal } = await montarBaselineQualisolda(escopoBaseline, dataQualisolda, baseAtiva.itens, fase)
       if (linhas.length === 0) {
         setErro(`Não foi encontrado nenhum envio antigo da QUALISOLDA pro escopo "${ESCOPOS_QUALISOLDA.find((e) => e.chave === escopoBaseline)?.titulo}" até esta data.`)
         return
@@ -477,6 +523,110 @@ export default function AvintInput({ usuario }) {
               className="self-start rounded-lg bg-navy px-4 py-2 text-sm font-medium text-white hover:bg-navy/90 disabled:opacity-50 dark:bg-slate-700"
             >
               {processando ? <Spinner className="h-4 w-4" /> : 'Processar arquivo'}
+            </button>
+          </div>
+        )}
+
+        {tipoEnvio === 'manual' && (
+          <div className="flex flex-col gap-4">
+            {!baseAtiva && <p className="text-sm text-alert">Esta fase ainda não tem Base de massas importada.</p>}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div>
+                <Rotulo>Empresa</Rotulo>
+                <select className={classeInput} value={empresa} onChange={(e) => setEmpresa(e.target.value)}>
+                  {empresas.map((emp) => (
+                    <option key={emp} value={emp}>
+                      {emp}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <Rotulo>Data de referência (quarta-feira)</Rotulo>
+                <select className={classeInput} value={dataReferencia} onChange={(e) => setDataReferencia(e.target.value)}>
+                  {quartas.map((q) => (
+                    <option key={q.iso} value={q.iso}>
+                      {q.br}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <Rotulo>% considerado</Rotulo>
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.1"
+                  className={classeInput}
+                  value={manualPercentual}
+                  onChange={(e) => setManualPercentual(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="relative">
+              <Rotulo>Item (busca por TAG/linha)</Rotulo>
+              <input
+                className={classeInput}
+                placeholder="ex.: E-720"
+                value={manualItem ? manualItem.nome : manualBusca}
+                onChange={(e) => {
+                  setManualItem(null)
+                  setManualBusca(e.target.value)
+                }}
+                disabled={!baseAtiva}
+              />
+              {!manualItem && resultadosManual.length > 0 && (
+                <ul className="absolute z-10 mt-1 max-h-56 w-full overflow-auto rounded-lg border border-gray-300 bg-white shadow-lg dark:border-slate-600 dark:bg-slate-900">
+                  {resultadosManual.map((i) => (
+                    <li key={i.id}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setManualItem(i)
+                          setManualEtapa(i.tipo === 'equipamento' ? 'montagem' : 'montagem')
+                        }}
+                        className="block w-full px-3 py-1.5 text-left text-sm hover:bg-gray-100 dark:text-slate-100 dark:hover:bg-slate-700"
+                      >
+                        {i.nome} <span className="text-xs text-gray-400">({i.tipo})</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {manualItem && manualItem.tipo !== 'equipamento' && (
+              <div>
+                <Rotulo>Etapa</Rotulo>
+                <select className={classeInput} value={manualEtapa} onChange={(e) => setManualEtapa(e.target.value)}>
+                  {ETAPAS.map((et) => (
+                    <option key={et.chave} value={et.chave}>
+                      {et.titulo}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div>
+              <Rotulo>Observação</Rotulo>
+              <input
+                className={classeInput}
+                placeholder="ex.: Montagem concluída — lançamento manual até o envio do cronograma da Citrotec"
+                value={manualObservacao}
+                onChange={(e) => setManualObservacao(e.target.value)}
+              />
+            </div>
+
+            <button
+              type="button"
+              disabled={confirmando || !manualItem}
+              onClick={handleLancarManual}
+              className="self-start rounded-lg bg-navy px-4 py-2 text-sm font-medium text-white hover:bg-navy/90 disabled:opacity-50 dark:bg-slate-700"
+            >
+              {confirmando ? <Spinner className="h-4 w-4" /> : 'Lançar avanço manual'}
             </button>
           </div>
         )}

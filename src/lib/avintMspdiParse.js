@@ -65,6 +65,7 @@ const RE_WBS = /<WBS>([^<]*)<\/WBS>/
 const RE_OUTLINE = /<OutlineLevel>([^<]*)<\/OutlineLevel>/
 const RE_SUMMARY = /<Summary>([^<]*)<\/Summary>/
 const RE_PERCENT_COMPLETE = /<PercentComplete>([^<]*)<\/PercentComplete>/
+const RE_DURATION = /<Duration>([^<]*)<\/Duration>/
 const RE_FIELD_ID = /<FieldID>([^<]*)<\/FieldID>/
 const RE_FIELD_NAME = /<FieldName>([^<]*)<\/FieldName>/
 const RE_ALIAS = /<Alias>([^<]*)<\/Alias>/
@@ -144,6 +145,7 @@ function lerTarefas(xmlTexto, fimExtendedAttributes) {
       percentCompleteAusente: !percentCompleteTag,
       previstoEap,
       executadoEap,
+      duracaoIso: primeiroGrupo(RE_DURATION, blocoTask),
     })
   }
   return tarefas
@@ -171,6 +173,24 @@ function ehContainerEquipamentos(nomeNormalizado) {
 /** Dentro da proporção de 40% (Montagem) de Suportes: fixação 30% + pintura 10% — ver item 1.3. */
 const PESO_FIXACAO_DENTRO_MONTAGEM = 0.3 / 0.4
 const PESO_PINTURA_DENTRO_MONTAGEM = 0.1 / 0.4
+
+// CITROTEC pode detalhar o E-720 (Condensador Evaporativo) como uma
+// tarefa-RESUMO com subtarefas (casco, feixe, pintura etc.) em vez de uma
+// única linha — ver item 4 do pedido "Empresa Citrotec". Quando isso
+// acontecer, a tarefa-resumo é tratada como se fosse a própria folha do
+// equipamento: usa o % físico dela mesma; se vier vazio (tag ausente OU
+// presente e vazia), usa a média das folhas descendentes ponderada pela
+// Duration de cada uma (não temos massa por subtarefa no XML — ajustamos
+// esta heurística com o arquivo real quando ele chegar).
+const RE_NOME_E720 = /e[\s-]?720|condensador\s+evaporativo/i
+
+function duracaoEmHoras(iso) {
+  if (!iso) return 0
+  const match = /PT(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?/.exec(iso)
+  if (!match) return 0
+  const [, h, m, s] = match
+  return (Number(h) || 0) + (Number(m) || 0) / 60 + (Number(s) || 0) / 3600
+}
 
 /**
  * Núcleo puro: recebe o texto já lido do arquivo e devolve a lista de
@@ -200,12 +220,76 @@ export function parseAvintXmlTexto(xmlTexto, { materialUnico } = {}) {
     return lista
   }
 
+  function filhosDiretos(wbsPai) {
+    return tarefas.filter((t) => {
+      if (!t.wbs) return false
+      const partes = t.wbs.split('.')
+      return partes.length > 1 && partes.slice(0, -1).join('.') === wbsPai
+    })
+  }
+  function folhasDescendentes(tarefa) {
+    const folhas = []
+    for (const filho of filhosDiretos(tarefa.wbs)) {
+      if (filho.resumo) folhas.push(...folhasDescendentes(filho))
+      else folhas.push(filho)
+    }
+    return folhas
+  }
+
   // Linhas "cruas" extraídas de cada tarefa-folha, antes de combinar
   // Montagem+Pintura de Suportes (ver combinarPinturaEmSuportes abaixo).
   const brutos = []
 
+  // Tarefas-resumo do E-720/Condensador Evaporativo (ver RE_NOME_E720): a
+  // tarefa-resumo vira UMA linha só de equipamento, e suas folhas
+  // descendentes são marcadas pra não entrar de novo no loop principal.
+  const wbsAbsorvidosPorResumoEquipamento = new Set()
+  for (const tarefa of tarefas) {
+    if (!tarefa.resumo || !tarefa.wbs || !RE_NOME_E720.test(tarefa.nome)) continue
+    const cadeia = ancestrais(tarefa.wbs)
+    if (!cadeia.some((t) => ehContainerEquipamentos(normalizar(t.nome)))) continue
+
+    const folhas = folhasDescendentes(tarefa)
+    wbsAbsorvidosPorResumoEquipamento.add(tarefa.wbs)
+    for (const folha of folhas) wbsAbsorvidosPorResumoEquipamento.add(folha.wbs)
+
+    const percentualProprio = tarefa.percentCompleteAusente ? tarefa.executadoEap : tarefa.percentComplete
+    let percentualReportado
+    let percentualPrevisto = tarefa.previstoEap
+    if (percentualProprio !== null && percentualProprio !== undefined) {
+      percentualReportado = percentualProprio
+    } else if (folhas.length > 0) {
+      const pesos = folhas.map((f) => duracaoEmHoras(f.duracaoIso))
+      const pesoTotal = pesos.reduce((soma, p) => soma + p, 0)
+      const valores = folhas.map((f) => (f.percentCompleteAusente ? (f.executadoEap ?? 0) : (f.percentComplete ?? 0)))
+      percentualReportado =
+        pesoTotal > 0
+          ? valores.reduce((soma, v, i) => soma + v * pesos[i], 0) / pesoTotal
+          : valores.reduce((soma, v) => soma + v, 0) / valores.length
+      if (percentualPrevisto === null || percentualPrevisto === undefined) {
+        const previstos = folhas.map((f) => f.previstoEap).filter((v) => v !== null && v !== undefined)
+        percentualPrevisto = previstos.length ? previstos.reduce((soma, v) => soma + v, 0) / previstos.length : null
+      }
+    } else {
+      percentualReportado = 0
+    }
+
+    const familia = cadeia.find((t) => !ehContainerEquipamentos(normalizar(t.nome)))
+    brutos.push({
+      tipo: 'equipamento',
+      material: null,
+      grupoSistema: familia?.nome ?? null,
+      nomeOriginal: tarefa.nome,
+      subEtapa: 'montagem',
+      percentualReportado,
+      percentualPrevisto,
+      etapa: 'montagem',
+    })
+  }
+
   for (const tarefa of tarefas) {
     if (tarefa.resumo || !tarefa.wbs) continue // só tarefa-folha
+    if (wbsAbsorvidosPorResumoEquipamento.has(tarefa.wbs)) continue // já virou/alimentou a linha mesclada do E-720 acima
     const cadeia = ancestrais(tarefa.wbs)
     const nomesCadeiaNormalizados = cadeia.map((t) => normalizar(t.nome))
 

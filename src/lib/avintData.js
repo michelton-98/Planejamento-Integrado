@@ -4,7 +4,9 @@ import {
   PESO_ETAPA_PADRAO,
   combinarMontagemComPintura,
   configAreaGemea,
+  empresaCobreEquipamento,
   empresasDaFase,
+  escopoEmpresa,
   faseTemBaseline,
   normalizarChave,
   percentualConsiderado,
@@ -12,7 +14,7 @@ import {
   tituloEscopoQualisolda,
   tituloFase,
 } from './avintConfig'
-import { construirIndiceBase, casarItem, ehRegressao } from './avintRegras'
+import { construirIndiceBase, casarItem, ehRegressao, processarLinhasEnvio } from './avintRegras'
 
 // Camada de acesso a dados do módulo NOVO "Avanço Integrado" — tabelas
 // avint_* (migration 0030). Independente das tabelas do módulo antigo
@@ -517,6 +519,46 @@ export async function confirmarEnvioSemanal({ fase, empresa, dataReferencia, nom
   return novoEnvio
 }
 
+/**
+ * "Lançamento manual por item" (aba Input, admin — ver item 3 do pedido
+ * "Empresa Citrotec": registrar que o E-720 da Fase I já está 100%
+ * montado, sem esperar o cronograma da Citrotec). Gravado como um envio
+ * 'semanal' NORMAL da empresa escolhida (reaproveita 100% o pipeline já
+ * testado — processarLinhasEnvio/confirmarEnvioSemanal: aparece no
+ * histórico, é substituído pelo próximo envio da MESMA empresa+data,
+ * gera os mesmos alertas de multi-empresa/regressão/fora-de-escopo, pode
+ * ser editado/excluído). A observação vai no próprio `nome_arquivo`
+ * (prefixado "Lançamento manual —") — sem coluna nova no banco.
+ */
+export async function lancarAvancoManual({ fase, empresa, dataReferencia, item, etapa, percentual, observacao, usuario }) {
+  const baseAtiva = await fetchBaseAtiva(fase)
+  if (!baseAtiva) throw new Error(`A fase "${fase}" não tem Base de massas ativa.`)
+
+  const indiceBase = construirIndiceBase(baseAtiva.itens)
+  const etapaEfetiva = item.tipo === 'equipamento' ? 'montagem' : etapa
+  const linhasBrutas = [
+    { nomeOriginal: item.nome, tipo: item.tipo, material: item.material, grupoSistema: item.grupo_sistema, etapa: etapaEfetiva, percentualReportado: Number(percentual) || 0, percentualPrevisto: null },
+  ]
+  const { linhas, totais } = processarLinhasEnvio(linhasBrutas, {
+    indiceBase,
+    pesoFabricacao: baseAtiva.base.peso_fabricacao,
+    pesoMontagem: baseAtiva.base.peso_montagem,
+    fase,
+    empresa,
+  })
+
+  return confirmarEnvioSemanal({
+    fase,
+    empresa,
+    dataReferencia,
+    nomeArquivo: `Lançamento manual — ${observacao || 'sem observação'}`,
+    tamanhoBytes: null,
+    linhas,
+    totais,
+    usuario,
+  })
+}
+
 export async function editarDataEnvio(envioId, novaData) {
   const { data: envio, error: erroEnvio } = await supabase.from('avint_envios').select('*').eq('id', envioId).single()
   if (erroEnvio) throw erroEnvio
@@ -569,9 +611,15 @@ export async function fetchDatasQualisoldaAntigas(escopo) {
  * essa data real que deve ser gravada em avint_envios, não o corte
  * escolhido na tela).
  */
-export async function montarBaselineQualisolda(escopo, dataReferencia, baseItens) {
+export async function montarBaselineQualisolda(escopo, dataReferencia, baseItens, fase = 'destilaria_fase_1') {
   const escopoAntigo = ESCOPOS_QUALISOLDA.find((e) => e.chave === escopo)?.escopoAntigo
   if (!escopoAntigo) throw new Error(`Escopo desconhecido: "${escopo}".`)
+  // Equipamento fora do escopo ATUAL da QUALISOLDA (ex.: E-720, que passou
+  // pro contrato da CITROTEC — ver pedido "Empresa Citrotec") nunca entra
+  // no baseline, mesmo que o memorial antigo dela ainda traga o item —
+  // ignorado silenciosamente aqui (não é "não encontrado": é exclusão de
+  // escopo intencional).
+  const escopoQualisolda = escopoEmpresa(fase, 'QUALISOLDA')
 
   const indiceBase = construirIndiceBase(baseItens.map((i) => ({ id: i.id, nome: i.nome, tipo: i.tipo, massa_kg: i.massa_kg })))
   const usoPorChave = new Map()
@@ -606,6 +654,7 @@ export async function montarBaselineQualisolda(escopo, dataReferencia, baseItens
 
   const { data: itensEquip } = await supabase.from('avanco_itens_equipamento').select('*').eq('arquivo_id', arquivo.id)
   for (const item of itensEquip ?? []) {
+    if (escopoQualisolda && !empresaCobreEquipamento(escopoQualisolda, normalizarChave(item.tag, 'equipamento'))) continue
     // TAG duplicada (ex. "E-708"): casa pela massa do próprio registro
     // antigo, não pela ordem de leitura — ver item 5 do pedido de
     // padronização da EAP / comentário em casarItem (avintRegras.js).
@@ -717,9 +766,14 @@ export async function confirmarBaselineQualisolda({ fase, escopo, dataReferencia
  * Gera uma NOVA revisão da base de massas de `fase` copiando item por item
  * a base ATIVA da fase espelhada (ver configAreaGemea) — mesma massa,
  * material, faixa, categoria Torre/Demais; só o NOME muda (código de área
- * traduzido em tubulação; TAG de equipamento e rótulo de suporte ficam
- * IDÊNTICOS — ver item 2.a do pedido). Não apaga a revisão anterior
- * (mesmo padrão de importarBaseMassas: histórico de avanços preservado).
+ * traduzido). Vale pra tubulação E equipamento (ver "ajustes do
+ * espelhamento" — TAGs tipo "TK-2408002" também têm código de área embutido
+ * e precisam virar "TK-2308002" na Fase I; traduzirCodigoArea não altera
+ * nada em TAGs sem esse padrão, tipo "E-720"/"LG-514", então aplicar em
+ * TODO item é seguro). Rótulo de suporte ("Suportes (Inox)") também passa
+ * pela função sem efeito (não tem dígitos nesse formato). Não apaga a
+ * revisão anterior (mesmo padrão de importarBaseMassas: histórico de
+ * avanços preservado).
  */
 export async function espelharBaseDeAreaGemea(fase, usuario) {
   const config = configAreaGemea(fase)
@@ -729,7 +783,7 @@ export async function espelharBaseDeAreaGemea(fase, usuario) {
   if (!baseOrigem) throw new Error(`A fase espelhada (${tituloFase(config.faseEspelhada)}) ainda não tem Base de massas ativa.`)
 
   const itensTraduzidos = baseOrigem.itens.map((item) => ({
-    nome: item.tipo === 'tubulacao' ? traduzirCodigoArea(item.nome, config.codigoAreaEspelhada, config.codigoArea) : item.nome,
+    nome: traduzirCodigoArea(item.nome, config.codigoAreaEspelhada, config.codigoArea),
     tipo: item.tipo,
     material: item.material,
     diametro: item.diametro,

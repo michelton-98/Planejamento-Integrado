@@ -233,8 +233,15 @@ function classificarPorDescricao(descricaoNorm) {
   return encontrada?.familia ?? null
 }
 
-export function classificarEquipamentoFaseI(item) {
-  const chaveFamilia = chaveTagFamilia(item.nome)
+export function classificarEquipamentoFaseI(item, fase = 'destilaria_fase_1') {
+  // TAGs com código de área embutido (ex.: "TK-2308002") precisam
+  // "destraduzir" pra bater com a TAG da Fase II ("TK-2408002") antes de
+  // comparar — mesma lógica de classificarTubulacaoFaseI. traduzirCodigoArea
+  // é inofensivo em TAGs sem esse padrão (ex.: "E-720", "LG-514"), então dá
+  // pra aplicar incondicionalmente (ver pedido "ajustes do espelhamento").
+  const areaGemea = configAreaGemea(fase)
+  const nomeParaComparar = areaGemea ? traduzirCodigoArea(item.nome, areaGemea.codigoArea, areaGemea.codigoAreaEspelhada) : item.nome
+  const chaveFamilia = chaveTagFamilia(nomeParaComparar)
   const match = EQUIP_FASE_II_POR_CHAVE_FAMILIA.get(chaveFamilia)
   if (match) return { familia: match.familia, subgrupo: match.subgrupo, tagExibicao: match.tagExibicao, origem: 'tag' }
 
@@ -291,7 +298,7 @@ export function classificarEquipamento(fase, item, overrideDuplicata) {
   if (overrideDuplicata?.ignorarMatchFaseII) {
     return { familia: EAP_EQUIPAMENTOS_CODIGO_EXTRA.titulo, subgrupo: null, tagExibicao: overrideDuplicata.tagExibicaoForcada, origem: 'duplicata' }
   }
-  const base = fase === 'destilaria_fase_2' ? classificarEquipamentoFaseII(item) : classificarEquipamentoFaseI(item)
+  const base = fase === 'destilaria_fase_2' ? classificarEquipamentoFaseII(item) : classificarEquipamentoFaseI(item, fase)
   return overrideDuplicata?.tagExibicaoForcada ? { ...base, tagExibicao: overrideDuplicata.tagExibicaoForcada } : base
 }
 

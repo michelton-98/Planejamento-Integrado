@@ -59,20 +59,43 @@ export function combinarMontagemComPintura(percentualMontagem, percentualPintura
 // Escopo esperado por empresa, dentro de cada fase — usado pro dropdown de
 // Empresa (filtrado pela fase) e pro alerta FORA DE ESCOPO (empresa
 // reportando avanço em material/categoria que não é dela). `materiais`:
-// subconjunto de ('carbono','inox'); `equipamentos`: true se a empresa
-// também cobre Torres/Demais equipamentos. QUALISOLDA entra só como
-// 'baseline' (não envia avanço semanal — ver AVINT_REGRA_BASELINE).
+// subconjunto de ('carbono','inox'); `equipamentos`:
+//   - `false`  → não cobre equipamento nenhum
+//   - `true`   → cobre TODOS os equipamentos
+//   - `{ exceto: ['TAG', ...] }` → cobre todos MENOS as TAGs listadas
+//   - `{ apenas: ['TAG', ...] }` → cobre SÓ as TAGs listadas
+// (ver empresaCobreEquipamento). QUALISOLDA entra só como 'baseline' (não
+// envia avanço semanal — ver AVINT_REGRA_BASELINE).
+//
+// CITROTEC (ver pedido "Empresa Citrotec"): o contrato do equipamento
+// E-720 (Condensador Evaporativo) passou da QUALISOLDA/SB END pra ela —
+// por isso ela entra com escopo EXCLUSIVO (`apenas: ['E-720']`) e as
+// empresas que antes cobriam equipamento geral (SB END nas 2 fases,
+// QUALISOLDA no baseline da Fase I) passam a ter um `exceto` pra essa
+// mesma TAG, nas duas fases.
 export const AVINT_ESCOPO_EMPRESAS = {
   destilaria_fase_1: {
     RGE: { materiais: ['carbono'], equipamentos: false },
     GSE: { materiais: ['inox'], equipamentos: false },
-    'SB END': { materiais: ['inox'], equipamentos: true },
-    QUALISOLDA: { materiais: ['carbono', 'inox'], equipamentos: true, baseline: true },
+    'SB END': { materiais: ['inox'], equipamentos: { exceto: ['E-720'] } },
+    CITROTEC: { materiais: [], equipamentos: { apenas: ['E-720'] } },
+    QUALISOLDA: { materiais: ['carbono', 'inox'], equipamentos: { exceto: ['E-720'] }, baseline: true },
   },
   destilaria_fase_2: {
     GLM: { materiais: ['carbono'], equipamentos: false },
-    'SB END': { materiais: ['inox'], equipamentos: true },
+    'SB END': { materiais: ['inox'], equipamentos: { exceto: ['E-720'] } },
+    CITROTEC: { materiais: [], equipamentos: { apenas: ['E-720'] } },
   },
+}
+
+/** TAG de equipamento (já normalizada por normalizarChave) que `escopo.equipamentos` cobre — ver formatos acima/AVINT_ESCOPO_EMPRESAS. */
+export function empresaCobreEquipamento(escopo, tagNormalizada) {
+  const config = escopo?.equipamentos
+  if (!config) return false
+  if (config === true) return true
+  if (Array.isArray(config.apenas)) return config.apenas.some((tag) => normalizarChave(tag, 'equipamento') === tagNormalizada)
+  if (Array.isArray(config.exceto)) return !config.exceto.some((tag) => normalizarChave(tag, 'equipamento') === tagNormalizada)
+  return false
 }
 
 /** Empresas que enviam avanço semanal de verdade (exclui a QUALISOLDA, que só entra como baseline). */
@@ -138,7 +161,42 @@ export function faixaPorDiametro(diametroPol) {
 
 export const FAIXA_LABEL = { ate18: 'Até 18"', maior18: 'Maior de 18"' }
 export const MATERIAL_LABEL = { carbono: 'Carbono', inox: 'Inox' }
-export const CATEGORIA_EQUIP_LABEL = { torre: 'Torres', equipamento: 'Demais equipamentos' }
+
+// --- Categoria de equipamento na Visão Geral (item 1 do pedido "Condensador
+// --- Evaporativo") -------------------------------------------------------
+//
+// `categoria_equipamento` no banco continua só 'torre'/'equipamento' (sem
+// migration — ver "Decisões tomadas" do resumo); a 3ª categoria da Visão
+// Geral (Condensador Evaporativo) é uma SOBRESCRITA por TAG, calculada em
+// código (categoriaEquipamentoEfetiva), igual ao padrão já usado pra EAP
+// da Fase I/Fase II (avintEap.js). Lista pequena e configurável — outro
+// equipamento entra na categoria só acrescentando uma entrada em
+// CATEGORIA_EQUIPAMENTO_POR_TAG. NÃO muda a família da EAP na aba Fluxos
+// (E-720 continua em TROCADORES DE CALOR) — só a categoria usada pela
+// Visão Geral/indicadores/PDF (ver categoriaEquipamentoEfetiva).
+export const CATEGORIAS_EQUIPAMENTO = [
+  { codigo: '5.1', chave: 'torre', titulo: 'Torres' },
+  { codigo: '5.2', chave: 'condensador_evaporativo', titulo: 'Condensador Evaporativo' },
+  { codigo: '5.3', chave: 'equipamento', titulo: 'Demais equipamentos' },
+]
+
+export const CATEGORIA_EQUIP_LABEL = Object.fromEntries(CATEGORIAS_EQUIPAMENTO.map((c) => [c.chave, c.titulo]))
+
+/** TAG (normalizada por normalizarChave) -> categoria que sobrescreve a categoria_equipamento gravada no banco. */
+export const CATEGORIA_EQUIPAMENTO_POR_TAG = {
+  'E-720': 'condensador_evaporativo',
+}
+
+// CATEGORIA_POR_TAG_NORMALIZADA é montado mais abaixo, logo após
+// normalizarChave ser declarada (ela precisa de REGEX_ACENTOS_NFD, um
+// `const` definido mais pra frente no arquivo — montar o Map aqui em cima
+// causava "Cannot access before initialization" no load do módulo).
+
+/** Categoria "efetiva" de um item de equipamento pra Visão Geral/indicadores/PDF — ver comentário de CATEGORIAS_EQUIPAMENTO acima. */
+export function categoriaEquipamentoEfetiva(item) {
+  const porTag = CATEGORIA_POR_TAG_NORMALIZADA.get(normalizarChave(item.nome, 'equipamento'))
+  return porTag ?? item.categoria_equipamento
+}
 
 // --- Regra de combinação do Baseline QUALISOLDA (item 1.6) ------------
 
@@ -243,6 +301,10 @@ export function normalizarChave(nome, tipo) {
 export function chaveSemPrefixoDiametro(nome) {
   return normalizarBase(nome).replace(REGEX_PREFIXO_DIAMETRO, '').trim()
 }
+
+const CATEGORIA_POR_TAG_NORMALIZADA = new Map(
+  Object.entries(CATEGORIA_EQUIPAMENTO_POR_TAG).map(([tag, categoria]) => [normalizarChave(tag, 'equipamento'), categoria]),
+)
 
 // --- Áreas gêmeas: "Fase I espelha a base da Fase II" -------------------
 // (ver pedido de padronização "Fase I = Fase II") — unidades fisicamente

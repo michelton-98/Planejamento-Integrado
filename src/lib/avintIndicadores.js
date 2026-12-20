@@ -7,7 +7,7 @@
 // o fetch é 1 só (todos os envios da fase), e cada data de referência
 // pedida (card, sparkline, curva S) é só uma passada em memória sobre o
 // mesmo payload, sem ida nova ao banco.
-import { combinarComBaseline, percentualConsiderado } from './avintConfig'
+import { categoriaEquipamentoEfetiva, combinarComBaseline, percentualConsiderado } from './avintConfig'
 
 /**
  * Monta, por item da base, a linha do tempo de cada etapa — uma lista de
@@ -181,7 +181,7 @@ export function calcularSnapshot({ itens, linhasDoTempo, baselineLinhasDoTempo }
 
       // --- categorização pra tabela da Visão Geral (item 3 do prompt) ---
       if (item.tipo === 'equipamento') {
-        acumularCategoria(`equip:${item.categoria_equipamento}`, massaEtapa, massaRealizada)
+        acumularCategoria(`equip:${categoriaEquipamentoEfetiva(item)}`, massaEtapa, massaRealizada)
       } else if (item.tipo === 'suporte') {
         acumularCategoria(`sup:${etapa}`, massaEtapa, massaRealizada)
       } else {
@@ -240,9 +240,10 @@ export const LINHAS_TABELA_PRINCIPAL = [
     { codigo: '4.1', titulo: 'Carbono', chave: 'tub:montagem:maior18:carbono' },
     { codigo: '4.2', titulo: 'Inox', chave: 'tub:montagem:maior18:inox' },
   ] },
-  { codigo: '5', titulo: 'EQUIPAMENTOS', chaves: { total: ['equip:torre', 'equip:equipamento'] }, sub: [
+  { codigo: '5', titulo: 'EQUIPAMENTOS', chaves: { total: ['equip:torre', 'equip:condensador_evaporativo', 'equip:equipamento'] }, sub: [
     { codigo: '5.1', titulo: 'Torres', chave: 'equip:torre' },
-    { codigo: '5.2', titulo: 'Demais equipamentos', chave: 'equip:equipamento' },
+    { codigo: '5.2', titulo: 'Condensador Evaporativo', chave: 'equip:condensador_evaporativo' },
+    { codigo: '5.3', titulo: 'Demais equipamentos', chave: 'equip:equipamento' },
   ] },
 ]
 
