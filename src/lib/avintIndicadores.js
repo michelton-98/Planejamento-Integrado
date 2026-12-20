@@ -7,7 +7,19 @@
 // o fetch é 1 só (todos os envios da fase), e cada data de referência
 // pedida (card, sparkline, curva S) é só uma passada em memória sobre o
 // mesmo payload, sem ida nova ao banco.
-import { categoriaEquipamentoEfetiva, combinarComBaseline, percentualConsiderado } from './avintConfig'
+import {
+  LIMITE_MEDICAO_EQUIPAMENTO,
+  NIVEIS_TOTAIS_BANDEJA,
+  PESOS_SUBETAPA_EQUIPAMENTO,
+  SUBETAPAS_EQUIPAMENTO,
+  categoriaEquipamentoEfetiva,
+  combinarComBaseline,
+  ehItemBandeja,
+  normalizarChave,
+  percentualConsiderado,
+  splitComentarioEscopo,
+  tagBaseItemDividido,
+} from './avintConfig'
 
 /**
  * Monta, por item da base, a linha do tempo de cada etapa — uma lista de
@@ -30,11 +42,17 @@ export function construirLinhasDoTempo({ envios, itensPorEnvio }) {
       if (!porEtapa.has(linha.etapa)) porEtapa.set(linha.etapa, new Map())
       const porEmpresa = porEtapa.get(linha.etapa)
       if (!porEmpresa.has(envio.empresa)) porEmpresa.set(envio.empresa, [])
+      // Comentário de escopo (item 1 do pedido "Ajuste no casamento dos CRs
+      // + Bandejas") vive dentro de item_nome_bruto ("TAG – comentário",
+      // ver confirmarEnvioSemanal) — recuperado aqui pra exibição na aba
+      // Fluxos, sem precisar de coluna nova.
+      const { comentario } = splitComentarioEscopo(linha.item_nome_bruto)
       porEmpresa.get(envio.empresa).push({
         data: envio.data_referencia,
         considerado: Number(linha.percentual_considerado) || 0,
         reportado: Number(linha.percentual_reportado) || 0,
         previsto: linha.percentual_previsto === null || linha.percentual_previsto === undefined ? null : Number(linha.percentual_previsto),
+        comentario,
       })
     }
   }
@@ -68,6 +86,23 @@ export function construirLinhasDoTempoBaseline({ enviosBaseline, itensPorEnvioBa
   return porItem
 }
 
+/**
+ * Linha do tempo dos lançamentos manuais de Bandejas (ver item 3 do pedido
+ * "Ajuste no casamento dos CRs + Bandejas") — por TAG BASE normalizada
+ * (não por itemId: o lançamento é feito por equipamento, independente de
+ * qual metade "Torre"/"Bandejas" existe na base de massas no momento).
+ */
+export function construirLinhasDoTempoBandejas(lancamentos) {
+  const porTag = new Map() // Map<tagNormalizada, Array<{data, niveisConcluidos}>>
+  const ordenados = [...(lancamentos ?? [])].sort((a, b) => a.data_referencia.localeCompare(b.data_referencia))
+  for (const lancamento of ordenados) {
+    const chave = normalizarChave(lancamento.tag, 'equipamento')
+    if (!porTag.has(chave)) porTag.set(chave, [])
+    porTag.get(chave).push({ data: lancamento.data_referencia, niveisConcluidos: Number(lancamento.niveis_concluidos) || 0 })
+  }
+  return porTag
+}
+
 /** Último evento com data ≤ `dataISO` de uma lista já ordenada crescente — null se nenhum. */
 function ultimoAte(lista, dataISO) {
   let resultado = null
@@ -93,16 +128,18 @@ function estadoItemEtapa(porEmpresa, dataISO, baselinePercentual) {
   // envio ≤ data (não só a de maior %) e a data mais recente entre elas.
   const empresas = []
   let ultimoEnvio = null
+  const comentarios = new Set()
   for (const [empresa, lista] of porEmpresa) {
     const evento = ultimoAte(lista, dataISO)
     if (!evento) continue
     if (!ultimoEnvio || evento.data > ultimoEnvio) ultimoEnvio = evento.data
-    if (evento.considerado > 0) empresas.push({ empresa, percentual: evento.considerado, data: evento.data })
+    if (evento.considerado > 0) empresas.push({ empresa, percentual: evento.considerado, data: evento.data, comentario: evento.comentario ?? null })
     if (evento.considerado > consideradoAtual) {
       consideradoAtual = evento.considerado
       empresaMax = empresa
     }
     if (evento.previsto !== null) previstoAtual = Math.max(previstoAtual ?? 0, evento.previsto)
+    if (evento.comentario) comentarios.add(evento.comentario)
   }
   // Baseline QUALISOLDA (Fase I) entra na lista de "empresas" só quando é
   // ele quem está "segurando" o % físico (nenhuma empresa atual já alcançou
@@ -113,13 +150,122 @@ function estadoItemEtapa(porEmpresa, dataISO, baselinePercentual) {
   }
   empresas.sort((a, b) => b.percentual - a.percentual)
   const final = baselinePercentual !== undefined ? combinarComBaseline(baselinePercentual, consideradoAtual) : consideradoAtual
-  return { percentualFinal: final, percentualAtual: consideradoAtual, percentualPrevisto: previstoAtual, empresaMax, empresas, ultimoEnvio }
+  return { percentualFinal: final, percentualAtual: consideradoAtual, percentualPrevisto: previstoAtual, empresaMax, empresas, ultimoEnvio, comentarios: [...comentarios] }
 }
 
 function massaDaEtapa(item, etapa) {
   if (item.tipo === 'equipamento') return etapa === 'montagem' ? item.massa_kg : 0
   const peso = etapa === 'fabricacao' ? item.peso_fabricacao : item.peso_montagem
   return item.massa_kg * (peso ?? 0)
+}
+
+/**
+ * Estado combinado de um item de EQUIPAMENTO numa data — ver item 2 do
+ * pedido "Ajuste no casamento dos CRs + Bandejas": o % físico do
+ * equipamento passa a ser a soma ponderada de até 4 sub-etapas
+ * (içamento/alinhamento/fixação/fechamento — ver SUBETAPAS_EQUIPAMENTO/
+ * PESOS_SUBETAPA_EQUIPAMENTO), cada uma já combinada com o baseline
+ * QUALISOLDA por sub-etapa (estadoItemEtapa), OU o % direto reportado pro
+ * equipamento INTEIRO (etapa 'montagem', tarefa sem comentário de escopo —
+ * comportamento legado, nunca tem baseline próprio) — o que for MAIOR. A
+ * regra dos 80% (LIMITE_MEDICAO_EQUIPAMENTO) aplica só UMA vez, sobre esse
+ * total já combinado (nunca por sub-etapa/linha individual — ver
+ * processarLinhasEnvio).
+ */
+function estadoEquipamentoCombinado(linhasItem, dataISO, baselineItem) {
+  let pontosSubAtual = 0 // soma ponderada do percentualFinal (já com baseline) de cada sub-etapa
+  let pontosSubBaseline = 0 // soma ponderada SÓ do baseline de cada sub-etapa (pra "massa herdada"/atribuição por empresa)
+  let previstoMax = null
+  const empresas = []
+  let ultimoEnvio = null
+  let empresaMax = null
+  let maiorPercentualAtual = 0
+
+  for (const subEtapa of SUBETAPAS_EQUIPAMENTO) {
+    const porEmpresaEtapa = linhasItem?.get(subEtapa) ?? new Map()
+    const baselineTimeline = baselineItem?.get(subEtapa)
+    const eventoBaseline = baselineTimeline ? ultimoAte(baselineTimeline, dataISO) : null
+    const baselinePercentual = eventoBaseline ? eventoBaseline.percentual : undefined
+    const estadoSub = estadoItemEtapa(porEmpresaEtapa, dataISO, baselinePercentual)
+    const peso = PESOS_SUBETAPA_EQUIPAMENTO[subEtapa] ?? 0
+    pontosSubAtual += Math.min(100, Math.max(0, estadoSub.percentualFinal)) * peso
+    pontosSubBaseline += (baselinePercentual ?? 0) * peso
+    if (estadoSub.percentualPrevisto !== null) previstoMax = Math.max(previstoMax ?? 0, estadoSub.percentualPrevisto)
+    if (estadoSub.ultimoEnvio && (!ultimoEnvio || estadoSub.ultimoEnvio > ultimoEnvio)) ultimoEnvio = estadoSub.ultimoEnvio
+    empresas.push(...estadoSub.empresas)
+    if (estadoSub.percentualAtual > maiorPercentualAtual) {
+      maiorPercentualAtual = estadoSub.percentualAtual
+      empresaMax = estadoSub.empresaMax
+    }
+  }
+
+  // Legado: equipamento inteiro sem sub-etapa identificada no comentário
+  // (etapa 'montagem'). Um baseline QUALISOLDA ainda não reprocessado
+  // (formato antigo — 1 linha 'montagem' por equipamento) grava um valor
+  // que JÁ é o % final (a regra dos 80% já foi aplicada NA GRAVAÇÃO, pelo
+  // código antigo) — por isso NÃO passa pelo estadoItemEtapa/
+  // combinarComBaseline normal (duplicaria a regra dos 80%): é tratado
+  // como um candidato a percentual final já pronto. Empresas atuais
+  // reportando sem comentário (etapa 'montagem', formato legado) ainda são
+  // RAW (ver processarLinhasEnvio) e passam pela regra dos 80% aqui, igual
+  // às sub-etapas. Este ramo vira um no-op natural assim que o baseline for
+  // reenviado no formato novo (item 6 do pedido "reprocesse os envios já
+  // gravados") — baselineMontagemFinal fica 0 e para de competir no max().
+  const baselineMontagemTimeline = baselineItem?.get('montagem')
+  const eventoBaselineMontagem = baselineMontagemTimeline ? ultimoAte(baselineMontagemTimeline, dataISO) : null
+  const baselineMontagemFinal = eventoBaselineMontagem ? eventoBaselineMontagem.percentual : 0
+  if (baselineMontagemFinal > 0) pontosSubBaseline = Math.max(pontosSubBaseline, baselineMontagemFinal)
+
+  const estadoMontagem = estadoItemEtapa(linhasItem?.get('montagem') ?? new Map(), dataISO, undefined)
+  if (estadoMontagem.percentualPrevisto !== null) previstoMax = Math.max(previstoMax ?? 0, estadoMontagem.percentualPrevisto)
+  if (estadoMontagem.ultimoEnvio && (!ultimoEnvio || estadoMontagem.ultimoEnvio > ultimoEnvio)) ultimoEnvio = estadoMontagem.ultimoEnvio
+  empresas.push(...estadoMontagem.empresas)
+  if (estadoMontagem.percentualAtual > maiorPercentualAtual) {
+    maiorPercentualAtual = estadoMontagem.percentualAtual
+    empresaMax = estadoMontagem.empresaMax
+  }
+
+  const percentualAtual = Math.max(pontosSubAtual, estadoMontagem.percentualAtual, baselineMontagemFinal)
+  const candidatoSubEtapas = Math.min(100, pontosSubAtual / LIMITE_MEDICAO_EQUIPAMENTO)
+  const candidatoMontagemAtual = Math.min(100, estadoMontagem.percentualAtual / LIMITE_MEDICAO_EQUIPAMENTO)
+  const percentualFinal = Math.max(candidatoSubEtapas, candidatoMontagemAtual, baselineMontagemFinal)
+
+  empresas.sort((a, b) => b.percentual - a.percentual)
+  const comentarios = [...new Set(empresas.map((e) => e.comentario).filter(Boolean))]
+
+  return {
+    percentualFinal,
+    percentualAtual,
+    percentualPrevisto: previstoMax,
+    empresaMax,
+    empresas,
+    ultimoEnvio,
+    baselinePercentualEquivalente: pontosSubBaseline,
+    comentarios,
+  }
+}
+
+/**
+ * Estado de um item de BANDEJAS (controle manual semanal, ver item 3 do
+ * pedido) — 100% = todos os níveis concluídos; NUNCA passa pela regra dos
+ * 80% (ver item 3d: "100% = todos os níveis montados"). Sem dado
+ * lançado ainda = 0%, sem erro.
+ */
+function estadoBandeja(tagBase, bandejaLinhasDoTempo, dataISO) {
+  const niveisTotais = NIVEIS_TOTAIS_BANDEJA[tagBase] ?? null
+  const timeline = bandejaLinhasDoTempo?.get(normalizarChave(tagBase, 'equipamento'))
+  const evento = timeline ? ultimoAte(timeline, dataISO) : null
+  const niveisConcluidos = evento?.niveisConcluidos ?? 0
+  const percentualFinal = niveisTotais > 0 ? Math.min(100, (niveisConcluidos / niveisTotais) * 100) : 0
+  return {
+    percentualFinal,
+    percentualAtual: percentualFinal,
+    percentualPrevisto: null,
+    empresaMax: null,
+    empresas: evento ? [{ empresa: 'Controle manual (Bandejas)', percentual: percentualFinal, data: evento.data }] : [],
+    ultimoEnvio: evento?.data ?? null,
+    baselinePercentualEquivalente: 0,
+  }
 }
 
 /**
@@ -131,7 +277,7 @@ function massaDaEtapa(item, etapa) {
  * construirLinhasDoTempoBaseline — só Fase I) — undefined/null em fases
  * sem baseline.
  */
-export function calcularSnapshot({ itens, linhasDoTempo, baselineLinhasDoTempo }, dataISO) {
+export function calcularSnapshot({ itens, linhasDoTempo, baselineLinhasDoTempo, bandejaLinhasDoTempo }, dataISO) {
   const porItem = []
   let previstoTotal = 0
   let realizadoTotal = 0
@@ -148,58 +294,79 @@ export function calcularSnapshot({ itens, linhasDoTempo, baselineLinhasDoTempo }
     c.realizado += realizado
   }
 
-  const etapasDoItem = (tipo) => (tipo === 'equipamento' ? ['montagem'] : ['fabricacao', 'montagem'])
+  function registrarLinha({ item, etapa, massaEtapa, estado }) {
+    const massaRealizada = massaEtapa * (estado.percentualFinal / 100)
+
+    previstoTotal += massaEtapa
+    realizadoTotal += massaRealizada
+    if (item.tipo !== 'equipamento') {
+      previstoSemEquip += massaEtapa
+      realizadoSemEquip += massaRealizada
+    }
+
+    const baselinePercentual = estado.baselinePercentualEquivalente
+    if (baselinePercentual) {
+      const massaHerdada = massaEtapa * (baselinePercentual / 100)
+      massaHerdadaQualisolda += Math.min(massaHerdada, massaRealizada)
+    }
+    if (estado.empresaMax) {
+      const massaDestaEmpresa = massaEtapa * (estado.percentualAtual / 100)
+      const massaBase = baselinePercentual ? massaEtapa * (baselinePercentual / 100) : 0
+      const executadoAtribuivel = Math.max(0, Math.min(massaDestaEmpresa, massaRealizada) - Math.min(massaBase, massaRealizada))
+      porEmpresa.set(estado.empresaMax, (porEmpresa.get(estado.empresaMax) ?? 0) + executadoAtribuivel)
+    }
+
+    // --- categorização pra tabela da Visão Geral (item 3 do prompt) ---
+    if (item.tipo === 'equipamento') {
+      acumularCategoria(`equip:${categoriaEquipamentoEfetiva(item)}`, massaEtapa, massaRealizada)
+      // Bandejamento interno (item 3f do pedido "Bandejas"): subitem
+      // dentro de Torres — bucket PARALELO, não substitui o `equip:torre`
+      // acima (cuja soma precisa continuar batendo com a massa total da
+      // Torre, Torre+Bandejas juntas).
+      if (ehItemBandeja(item.nome)) acumularCategoria('equip:torre:bandeja', massaEtapa, massaRealizada)
+    } else if (item.tipo === 'suporte') {
+      acumularCategoria(`sup:${etapa}`, massaEtapa, massaRealizada)
+    } else {
+      acumularCategoria(`tub:${etapa}:${item.faixa}:${item.material}`, massaEtapa, massaRealizada)
+    }
+
+    porItem.push({
+      itemId: item.id,
+      etapa,
+      massaEtapa,
+      massaRealizada,
+      percentual: massaEtapa > 0 ? (massaRealizada / massaEtapa) * 100 : 0,
+      percentualReportado: estado.percentualAtual,
+      percentualPrevisto: estado.percentualPrevisto,
+      empresaMax: estado.empresaMax,
+      empresas: estado.empresas,
+      ultimoEnvio: estado.ultimoEnvio,
+      // Comentário de escopo (item 1 do pedido "Ajuste no casamento dos CRs
+      // + Bandejas") — exibido na aba Fluxos (ver AvintFluxos.jsx).
+      comentarios: estado.comentarios ?? [],
+    })
+  }
 
   for (const item of itens) {
     const linhasItem = linhasDoTempo.get(item.id)
-    for (const etapa of etapasDoItem(item.tipo)) {
+
+    if (item.tipo === 'equipamento') {
+      const massaEtapa = item.massa_kg
+      const estado = ehItemBandeja(item.nome)
+        ? estadoBandeja(tagBaseItemDividido(item.nome), bandejaLinhasDoTempo, dataISO)
+        : estadoEquipamentoCombinado(linhasItem, dataISO, baselineLinhasDoTempo?.get(item.id))
+      registrarLinha({ item, etapa: 'montagem', massaEtapa, estado })
+      continue
+    }
+
+    for (const etapa of ['fabricacao', 'montagem']) {
       const massaEtapa = massaDaEtapa(item, etapa)
       const porEmpresaEtapa = linhasItem?.get(etapa) ?? new Map()
       const baselineTimelineItem = baselineLinhasDoTempo?.get(item.id)?.get(etapa)
       const eventoBaseline = baselineTimelineItem ? ultimoAte(baselineTimelineItem, dataISO) : null
       const baselinePercentual = eventoBaseline ? eventoBaseline.percentual : undefined
-      const estado = estadoItemEtapa(porEmpresaEtapa, dataISO, baselinePercentual)
-      const massaRealizada = massaEtapa * (estado.percentualFinal / 100)
-
-      previstoTotal += massaEtapa
-      realizadoTotal += massaRealizada
-      if (item.tipo !== 'equipamento') {
-        previstoSemEquip += massaEtapa
-        realizadoSemEquip += massaRealizada
-      }
-
-      if (baselinePercentual !== undefined) {
-        const massaHerdada = massaEtapa * ((baselinePercentual ?? 0) / 100)
-        massaHerdadaQualisolda += Math.min(massaHerdada, massaRealizada)
-      }
-      if (estado.empresaMax) {
-        const massaDestaEmpresa = massaEtapa * (estado.percentualAtual / 100)
-        const massaBase = baselinePercentual ? massaEtapa * (baselinePercentual / 100) : 0
-        const executadoAtribuivel = Math.max(0, Math.min(massaDestaEmpresa, massaRealizada) - Math.min(massaBase, massaRealizada))
-        porEmpresa.set(estado.empresaMax, (porEmpresa.get(estado.empresaMax) ?? 0) + executadoAtribuivel)
-      }
-
-      // --- categorização pra tabela da Visão Geral (item 3 do prompt) ---
-      if (item.tipo === 'equipamento') {
-        acumularCategoria(`equip:${categoriaEquipamentoEfetiva(item)}`, massaEtapa, massaRealizada)
-      } else if (item.tipo === 'suporte') {
-        acumularCategoria(`sup:${etapa}`, massaEtapa, massaRealizada)
-      } else {
-        acumularCategoria(`tub:${etapa}:${item.faixa}:${item.material}`, massaEtapa, massaRealizada)
-      }
-
-      porItem.push({
-        itemId: item.id,
-        etapa,
-        massaEtapa,
-        massaRealizada,
-        percentual: massaEtapa > 0 ? (massaRealizada / massaEtapa) * 100 : 0,
-        percentualReportado: estado.percentualAtual,
-        percentualPrevisto: estado.percentualPrevisto,
-        empresaMax: estado.empresaMax,
-        empresas: estado.empresas,
-        ultimoEnvio: estado.ultimoEnvio,
-      })
+      const estadoBase = estadoItemEtapa(porEmpresaEtapa, dataISO, baselinePercentual)
+      registrarLinha({ item, etapa, massaEtapa, estado: { ...estadoBase, baselinePercentualEquivalente: baselinePercentual ?? 0 } })
     }
   }
 
@@ -242,6 +409,11 @@ export const LINHAS_TABELA_PRINCIPAL = [
   ] },
   { codigo: '5', titulo: 'EQUIPAMENTOS', chaves: { total: ['equip:torre', 'equip:condensador_evaporativo', 'equip:equipamento'] }, sub: [
     { codigo: '5.1', titulo: 'Torres', chave: 'equip:torre' },
+    // "Bandejamento interno" (item 3f do pedido "Bandejas"): subitem DENTRO
+    // de Torres — massa/realizado já estão INCLUÍDOS em equip:torre acima
+    // (ver acumularCategoria em calcularSnapshot); esta linha é só uma
+    // quebra informativa, por isso NÃO entra em chaves.total da linha-mãe.
+    { codigo: '5.1.1', titulo: 'Bandejamento interno', chave: 'equip:torre:bandeja', indentado: true },
     { codigo: '5.2', titulo: 'Condensador Evaporativo', chave: 'equip:condensador_evaporativo' },
     { codigo: '5.3', titulo: 'Demais equipamentos', chave: 'equip:equipamento' },
   ] },

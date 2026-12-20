@@ -16,6 +16,8 @@
 // identifica a etapa/grupo pelo NOME do ancestral na árvore (resolvida via
 // prefixo de WBS), não por posição.
 
+import { ehLinhaContratual, ehTarefaBandeja, identificarSubEtapasEquipamento, splitComentarioEscopo } from './avintConfig'
+
 const FIELDNAME_POR_ALIAS_PREVISTO = '% Prev. Fís.-EAP'
 const FIELDNAME_POR_ALIAS_EXECUTADO = '% Concl. Fís.-EAP'
 
@@ -275,11 +277,13 @@ export function parseAvintXmlTexto(xmlTexto, { materialUnico } = {}) {
     }
 
     const familia = cadeia.find((t) => !ehContainerEquipamentos(normalizar(t.nome)))
+    const { tag: tagE720, comentario: comentarioE720 } = splitComentarioEscopo(tarefa.nome)
     brutos.push({
       tipo: 'equipamento',
       material: null,
       grupoSistema: familia?.nome ?? null,
-      nomeOriginal: tarefa.nome,
+      nomeOriginal: tagE720,
+      comentario: comentarioE720,
       subEtapa: 'montagem',
       percentualReportado,
       percentualPrevisto,
@@ -294,6 +298,11 @@ export function parseAvintXmlTexto(xmlTexto, { materialUnico } = {}) {
     const nomesCadeiaNormalizados = cadeia.map((t) => normalizar(t.nome))
 
     if (nomesCadeiaNormalizados.some((n) => PALAVRAS_IGNORAR.some((palavra) => n.includes(palavra)))) continue
+    // Linhas contratuais (item 4 do pedido "Ajuste no casamento dos CRs +
+    // Bandejas"): "Saldo do contrato", "equipamentos a definir", "reserva"
+    // etc. — ignoradas sem alerta (lista configurável, ver
+    // PALAVRAS_IGNORAR_CONTRATUAL em avintConfig.js).
+    if (ehLinhaContratual(tarefa.nome)) continue
 
     const nomeProprioNormalizado = normalizar(tarefa.nome)
 
@@ -341,15 +350,46 @@ export function parseAvintXmlTexto(xmlTexto, { materialUnico } = {}) {
         const n = normalizar(t.nome)
         return !ehContainerEquipamentos(n)
       })
-      brutos.push({
-        tipo: 'equipamento',
-        material: null,
-        grupoSistema: familia?.nome ?? null,
-        nomeOriginal: tarefa.nome,
-        subEtapa: 'montagem',
-        percentualReportado,
-        percentualPrevisto: tarefa.previstoEap,
-      })
+      // Comentário de escopo (item 1 do pedido): "E-716 – alinhamento e
+      // fixação" -> tag="E-716", comentário="alinhamento e fixação". Tarefa
+      // de BANDEJA ("... – montagem das bandejas"/"... – solda e montagem
+      // das bandejas") é controlada manualmente à parte (ver item 3e/
+      // avint_bandejas_lancamentos) — ignorada aqui SEM alerta de erro.
+      const { tag, comentario } = splitComentarioEscopo(tarefa.nome)
+      if (ehTarefaBandeja(comentario)) continue
+
+      // Comentário identifica sub-etapa(s) específica(s) (içamento/
+      // alinhamento/fixação/fechamento, ver item 2 do pedido): o %
+      // reportado vale SÓ pra essas — 1 linha bruta por sub-etapa
+      // reconhecida. Sem comentário (ou comentário não reconhecido), a
+      // tarefa vale pro equipamento INTEIRO, como antes (subEtapa
+      // 'montagem').
+      const subEtapasIdentificadas = identificarSubEtapasEquipamento(comentario)
+      if (subEtapasIdentificadas.length > 0) {
+        for (const subEtapa of subEtapasIdentificadas) {
+          brutos.push({
+            tipo: 'equipamento',
+            material: null,
+            grupoSistema: familia?.nome ?? null,
+            nomeOriginal: tag,
+            comentario,
+            subEtapa,
+            percentualReportado,
+            percentualPrevisto: tarefa.previstoEap,
+          })
+        }
+      } else {
+        brutos.push({
+          tipo: 'equipamento',
+          material: null,
+          grupoSistema: familia?.nome ?? null,
+          nomeOriginal: tag,
+          comentario,
+          subEtapa: 'montagem',
+          percentualReportado,
+          percentualPrevisto: tarefa.previstoEap,
+        })
+      }
       continue
     }
 

@@ -6,13 +6,17 @@
 // fáceis de testar isoladamente (ver scripts de teste em tmp-referencia/,
 // fora do Git) e fáceis de achar quando a regra precisar mudar.
 import {
+  LIMITE_MEDICAO_EQUIPAMENTO,
+  PESOS_SUBETAPA_EQUIPAMENTO,
   categoriaEquipamentoEfetiva,
   chaveSemPrefixoDiametro,
+  ehItemBandeja,
+  ehItemTorreDividida,
   empresaCobreEquipamento,
   escopoEmpresa,
   normalizarChave,
   normalizarChaveFlexivel,
-  percentualConsiderado,
+  tagBaseItemDividido,
 } from './avintConfig'
 
 // --- Índice da base de massas (casamento por chave) ---------------------
@@ -33,7 +37,17 @@ export function construirIndiceBase(itensBase) {
   const porChaveSemPrefixo = new Map()
   const porChaveFlexivel = new Map()
   for (const item of itensBase) {
-    const chave = normalizarChave(item.nome, item.tipo)
+    // Equipamento dividido em "<TAG> – Torre"/"<TAG> – Bandejas" (ver item
+    // 3a do pedido "Bandejas"): a metade "Bandejas" NUNCA é casável por CR/
+    // XML/baseline (controle manual à parte, avint_bandejas_lancamentos) —
+    // fica de fora do índice de propósito. A metade "Torre" indexa pela TAG
+    // BASE (sem o sufixo), pra uma tarefa de CR reportando só "T-507A"
+    // continuar casando normalmente (sub-etapas/içamento-alinhamento-etc.).
+    if (item.tipo === 'equipamento' && ehItemBandeja(item.nome)) continue
+    const chave =
+      item.tipo === 'equipamento' && ehItemTorreDividida(item.nome)
+        ? normalizarChave(tagBaseItemDividido(item.nome), 'equipamento')
+        : normalizarChave(item.nome, item.tipo)
     if (!porChave.has(chave)) porChave.set(chave, [])
     porChave.get(chave).push(item)
     if (item.tipo === 'tubulacao') {
@@ -134,7 +148,15 @@ export function processarLinhasEnvio(linhasBrutas, { indiceBase, pesoFabricacao,
   for (const bruto of linhasBrutas) {
     const item = casarItem(indiceBase, bruto.nomeOriginal, bruto.tipo, usoPorChave)
     const percentualReportado = Math.max(0, Number(bruto.percentualReportado) || 0)
-    const considerado = percentualConsiderado(bruto.tipo, percentualReportado)
+    // Regra dos 80% NÃO entra mais aqui (por linha): equipamento agora pode
+    // chegar em sub-etapas separadas (içamento/alinhamento/fixação/
+    // fechamento, ver item 2 do pedido "Ajuste no casamento dos CRs +
+    // Bandejas") que precisam ser SOMADAS (ponderadas) antes da regra —
+    // isso só é possível depois de combinar baseline+empresas atuais por
+    // sub-etapa, em calcularSnapshot (avintIndicadores.js). Aqui grava-se
+    // sempre o % bruto reportado (só clampado 0–100); quem multiplica por
+    // peso de sub-etapa e aplica min(100, total/0.8) é o snapshot.
+    const percentualClampado = Math.min(100, Math.max(0, percentualReportado))
 
     let foraDeEscopo = false
     if (escopo) {
@@ -147,28 +169,29 @@ export function processarLinhasEnvio(linhasBrutas, { indiceBase, pesoFabricacao,
     }
 
     // Equipamento é 100% Montagem (ver item 1.3) — conta a massa CHEIA do
-    // item na etapa montagem, não a fração pesoEtapa.montagem (essa fração
-    // só vale pra tubulação/suporte). Mesmo critério de massaDaEtapa em
-    // avintIndicadores.js — se um dos dois mudar, o outro precisa mudar
-    // junto.
-    const massaEtapaKg = !item
-      ? null
-      : bruto.tipo === 'equipamento'
-        ? bruto.etapa === 'montagem'
-          ? item.massa_kg
-          : 0
-        : item.massa_kg * (pesoEtapa[bruto.etapa] ?? 0)
+    // item em qualquer etapa dele ('montagem' legado ou uma das 4 sub-
+    // etapas, ver SUBETAPAS_EQUIPAMENTO), não a fração pesoEtapa.montagem
+    // (essa fração só vale pra tubulação/suporte). Mesmo critério de
+    // massaDaEtapa em avintIndicadores.js — se um dos dois mudar, o outro
+    // precisa mudar junto.
+    const massaEtapaKg = !item ? null : bruto.tipo === 'equipamento' ? item.massa_kg : item.massa_kg * (pesoEtapa[bruto.etapa] ?? 0)
     // Item fora do escopo da empresa NÃO conta pro avanço (só gera o alerta
     // "fora de escopo" — ver gerarAlertasDoEnvio em avintData.js): zera o %
     // considerado/massa realizada aqui, na origem, pra garantir que nenhum
     // consumidor (indicadores, PDF, Fluxos) precise repetir esse filtro.
-    const percentualConsideradoFinal = foraDeEscopo ? 0 : considerado
-    const massaRealizadaKg = massaEtapaKg !== null ? massaEtapaKg * (percentualConsideradoFinal / 100) : null
+    const percentualConsideradoFinal = foraDeEscopo ? 0 : percentualClampado
+    // Peso da sub-etapa SÓ pra deixar o "massa realizada" deste envio
+    // isolado (preview/aderência) coerente — o valor que realmente conta
+    // pra Visão Geral vem de calcularSnapshot, que combina TODAS as sub-
+    // etapas antes de multiplicar pela massa.
+    const pesoSubEtapa = PESOS_SUBETAPA_EQUIPAMENTO[bruto.etapa] ?? 1
+    const massaRealizadaKg = massaEtapaKg !== null ? massaEtapaKg * pesoSubEtapa * (percentualConsideradoFinal / 100) : null
 
     linhas.push({
       itemId: item?.id ?? null,
       itemChaveBruta: normalizarChave(bruto.nomeOriginal, bruto.tipo),
       itemNomeBruto: bruto.nomeOriginal,
+      comentario: bruto.comentario ?? null,
       tipo: bruto.tipo,
       material: bruto.material,
       etapa: bruto.etapa,
@@ -271,7 +294,14 @@ const CATEGORIAS_BASELINE = [
 ]
 
 function massaDaEtapaItem(item, etapa) {
-  if (item.tipo === 'equipamento') return etapa === 'montagem' ? item.massa_kg : 0
+  // Equipamento: 100% da massa em QUALQUER etapa dele ('montagem' legado ou
+  // uma das 4 sub-etapas, ver SUBETAPAS_EQUIPAMENTO/item 2 do pedido
+  // "Ajuste no casamento dos CRs + Bandejas") — só pra ESTA prévia por
+  // categoria não subestimar o realizado de linhas de baseline que já
+  // vieram quebradas por sub-etapa (percentual_considerado de cada linha já
+  // é o bruto reportado daquele critério, sem peso nem regra dos 80%
+  // aplicados — ver nota em resumoBaselinePorCategoria).
+  if (item.tipo === 'equipamento') return item.massa_kg
   const peso = etapa === 'fabricacao' ? item.peso_fabricacao : item.peso_montagem
   return item.massa_kg * (peso ?? 0)
 }
@@ -289,10 +319,42 @@ export function resumoBaselinePorCategoria(linhas, itensBase) {
   const itensPorId = new Map(itensBase.map((i) => [i.id, i]))
   const categorias = CATEGORIAS_BASELINE.map((c) => ({ ...c, massa: 0, realizado: 0 }))
 
+  // Equipamento: as linhas de UM item podem vir quebradas em até 4 sub-
+  // etapas (içamento/alinhamento/fixação/fechamento, ver item 2 do pedido
+  // "Ajuste no casamento dos CRs + Bandejas") — agrupa por item ANTES de
+  // somar massa/realizado, senão a massa do item entraria 1x por sub-etapa
+  // (4x o valor certo). Tubulação/suporte continuam linha a linha (cada
+  // etapa já é uma fração DIFERENTE da massa, não repete).
+  const linhasEquipPorItem = new Map()
   for (const linha of linhas) {
     if (!linha.itemId) continue
     const item = itensPorId.get(linha.itemId)
-    if (!item) continue
+    if (!item || item.tipo !== 'equipamento') continue
+    if (!linhasEquipPorItem.has(linha.itemId)) linhasEquipPorItem.set(linha.itemId, [])
+    linhasEquipPorItem.get(linha.itemId).push(linha)
+  }
+
+  for (const [itemId, linhasItem] of linhasEquipPorItem) {
+    const item = itensPorId.get(itemId)
+    const categoria = categorias.find((c) => c.bate(item))
+    if (!categoria) continue
+    let pontosSub = 0
+    let percentualMontagem = 0
+    for (const linha of linhasItem) {
+      const pct = Math.min(100, Math.max(0, Number(linha.percentualConsiderado) || 0))
+      if (linha.etapa === 'montagem') percentualMontagem = Math.max(percentualMontagem, pct)
+      else pontosSub += pct * (PESOS_SUBETAPA_EQUIPAMENTO[linha.etapa] ?? 0)
+    }
+    const percentualFinal = Math.max(pontosSub, percentualMontagem)
+    const considerado = Math.min(100, percentualFinal / LIMITE_MEDICAO_EQUIPAMENTO)
+    categoria.massa += item.massa_kg
+    categoria.realizado += item.massa_kg * (considerado / 100)
+  }
+
+  for (const linha of linhas) {
+    if (!linha.itemId) continue
+    const item = itensPorId.get(linha.itemId)
+    if (!item || item.tipo === 'equipamento') continue
     const categoria = categorias.find((c) => c.bate(item))
     if (!categoria) continue
     const massaEtapa = massaDaEtapaItem(item, linha.etapa)

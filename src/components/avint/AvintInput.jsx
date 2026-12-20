@@ -5,7 +5,11 @@ import {
   ESCOPOS_QUALISOLDA,
   ETAPAS,
   FASES_AVINT,
+  NIVEIS_A_CONFIRMAR_BANDEJA,
+  NIVEIS_TOTAIS_BANDEJA,
   PESO_ETAPA_PADRAO,
+  SUFIXO_ITEM_BANDEJAS,
+  SUFIXO_ITEM_TORRE,
   configAreaGemea,
   empresasDaFase,
   escopoEmpresa,
@@ -13,6 +17,7 @@ import {
   formatarKg,
   formatarPercentual,
   listarQuartasFeiras,
+  quartaAnterior,
   quartaMaisRecente,
   tituloFase,
 } from '../../lib/avintConfig'
@@ -25,12 +30,14 @@ import {
   editarDataEnvio,
   espelharBaseDeAreaGemea,
   excluirEnvio,
+  fetchBandejasLancamentos,
   fetchBaseAtiva,
   fetchDatasQualisoldaAntigas,
   fetchEnvios,
   importarBaseMassas,
   itensSemBaselineQualisolda,
   lancarAvancoManual,
+  lancarNiveisBandeja,
   montarBaselineQualisolda,
 } from '../../lib/avintData'
 import AvintAlertasPainel from './AvintAlertasPainel'
@@ -38,6 +45,7 @@ import AvintAlertasPainel from './AvintAlertasPainel'
 const TIPOS_ENVIO = [
   { chave: 'semanal', titulo: 'Avanço semanal (XML do MS Project)' },
   { chave: 'manual', titulo: 'Lançamento manual por item (admin)' },
+  { chave: 'bandejas', titulo: 'Bandejas (controle manual)' },
   { chave: 'baseline_qualisolda', titulo: 'Baseline QUALISOLDA', soFase: 'destilaria_fase_1' },
   { chave: 'base_massas', titulo: 'Base de massas (MC)' },
 ]
@@ -76,6 +84,13 @@ export default function AvintInput({ usuario }) {
   const [manualEtapa, setManualEtapa] = useState('montagem')
   const [manualPercentual, setManualPercentual] = useState('100')
   const [manualObservacao, setManualObservacao] = useState('')
+
+  // Bandejas — controle manual semanal (ver item 3 do pedido "Ajuste no
+  // casamento dos CRs + Bandejas")
+  const [bandejasValores, setBandejasValores] = useState({}) // { [tag]: niveisConcluidosString }
+  const [bandejasLancamentosFase, setBandejasLancamentosFase] = useState([])
+  const [carregandoBandejas, setCarregandoBandejas] = useState(false)
+  const [salvandoBandejas, setSalvandoBandejas] = useState(false)
 
   // Baseline QUALISOLDA (item 1.6/2; por escopo — ver migration 0032)
   const [escopoBaseline, setEscopoBaseline] = useState(ESCOPOS_QUALISOLDA[0].chave)
@@ -125,6 +140,103 @@ export default function AvintInput({ usuario }) {
       .then(setDatasQualisoldaDisponiveis)
       .catch((err) => setErro(err.message))
   }, [tipoEnvio, modoBaseline, escopoBaseline])
+
+  // --- Bandejas (ver item 3 do pedido "Ajuste no casamento dos CRs +
+  // --- Bandejas") -----------------------------------------------------
+  useEffect(() => {
+    if (tipoEnvio !== 'bandejas') return
+    setCarregandoBandejas(true)
+    fetchBandejasLancamentos(fase)
+      .then(setBandejasLancamentosFase)
+      .catch((err) => setErro(err.message))
+      .finally(() => setCarregandoBandejas(false))
+  }, [tipoEnvio, fase])
+
+  // Pré-preenche os campos com o lançamento já existente nesta data (se
+  // houver) sempre que a data ou os lançamentos carregados mudam.
+  useEffect(() => {
+    if (tipoEnvio !== 'bandejas') return
+    const porTag = {}
+    for (const tag of Object.keys(NIVEIS_TOTAIS_BANDEJA)) {
+      const existente = bandejasLancamentosFase.find((l) => l.tag === tag && l.data_referencia === dataReferencia)
+      porTag[tag] = existente ? String(existente.niveis_concluidos) : ''
+    }
+    setBandejasValores(porTag)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tipoEnvio, dataReferencia, bandejasLancamentosFase])
+
+  function massasBandejaDoItem(tag) {
+    const torre = baseAtiva?.itens.find((i) => i.nome === `${tag}${SUFIXO_ITEM_TORRE}`)
+    const bandejas = baseAtiva?.itens.find((i) => i.nome === `${tag}${SUFIXO_ITEM_BANDEJAS}`)
+    const massaVazio = torre?.massa_kg ?? null
+    const massaBandejas = bandejas?.massa_kg ?? null
+    const massaTotal = massaVazio !== null && massaBandejas !== null ? massaVazio + massaBandejas : null
+    return { massaTotal, massaVazio, massaBandejas }
+  }
+
+  function ultimoNivelAte(tag, dataISO) {
+    const eventos = bandejasLancamentosFase.filter((l) => l.tag === tag && l.data_referencia <= dataISO).sort((a, b) => b.data_referencia.localeCompare(a.data_referencia))
+    return eventos[0]?.niveis_concluidos ?? null
+  }
+
+  const linhasBandejas = useMemo(() => {
+    return Object.entries(NIVEIS_TOTAIS_BANDEJA).map(([tag, niveisTotais]) => {
+      const { massaTotal, massaVazio, massaBandejas } = massasBandejaDoItem(tag)
+      const pesoPorNivel = massaBandejas !== null && niveisTotais > 0 ? massaBandejas / niveisTotais : null
+      const niveisConcluidos = Number(bandejasValores[tag] || 0)
+      const kgMontado = pesoPorNivel !== null ? pesoPorNivel * Math.min(niveisConcluidos, niveisTotais) : null
+      const percentualAvanco = massaBandejas !== null && massaBandejas > 0 && kgMontado !== null ? (kgMontado / massaBandejas) * 100 : null
+      const anterior = ultimoNivelAte(tag, quartaAnterior(dataReferencia))
+      return {
+        tag,
+        niveisTotais,
+        aConfirmar: NIVEIS_A_CONFIRMAR_BANDEJA.includes(tag),
+        massaTotal,
+        massaVazio,
+        massaBandejas,
+        pesoPorNivel,
+        niveisConcluidos,
+        kgMontado,
+        percentualAvanco,
+        excedeTotal: niveisConcluidos > niveisTotais,
+        regrediu: anterior !== null && niveisConcluidos < anterior,
+      }
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bandejasValores, baseAtiva, bandejasLancamentosFase, dataReferencia])
+
+  const totalBandejas = linhasBandejas.reduce(
+    (acc, l) => ({
+      massaBandejas: acc.massaBandejas + (l.massaBandejas ?? 0),
+      kgMontado: acc.kgMontado + (l.kgMontado ?? 0),
+    }),
+    { massaBandejas: 0, kgMontado: 0 },
+  )
+
+  async function handleSalvarBandejas() {
+    setSalvandoBandejas(true)
+    setErro(null)
+    try {
+      for (const linha of linhasBandejas) {
+        if (bandejasValores[linha.tag] === '' || bandejasValores[linha.tag] === undefined) continue
+        await lancarNiveisBandeja({
+          fase,
+          tag: linha.tag,
+          dataReferencia,
+          niveisConcluidos: linha.niveisConcluidos,
+          observacao: null,
+          usuario,
+        })
+      }
+      setMensagemSucesso(`Níveis de bandejas registrados para ${formatarDataBR(dataReferencia)}.`)
+      const atualizados = await fetchBandejasLancamentos(fase)
+      setBandejasLancamentosFase(atualizados)
+    } catch (err) {
+      setErro(err.message)
+    } finally {
+      setSalvandoBandejas(false)
+    }
+  }
 
   async function recarregarEnvios() {
     setCarregandoEnvios(true)
@@ -627,6 +739,95 @@ export default function AvintInput({ usuario }) {
               className="self-start rounded-lg bg-navy px-4 py-2 text-sm font-medium text-white hover:bg-navy/90 disabled:opacity-50 dark:bg-slate-700"
             >
               {confirmando ? <Spinner className="h-4 w-4" /> : 'Lançar avanço manual'}
+            </button>
+          </div>
+        )}
+
+        {tipoEnvio === 'bandejas' && (
+          <div className="flex flex-col gap-4">
+            {!baseAtiva && <p className="text-sm text-alert">Esta fase ainda não tem Base de massas importada.</p>}
+            <div>
+              <Rotulo>Data de referência (quarta-feira)</Rotulo>
+              <select className={`${classeInput} max-w-xs`} value={dataReferencia} onChange={(e) => setDataReferencia(e.target.value)}>
+                {quartas.map((q) => (
+                  <option key={q.iso} value={q.iso}>
+                    {q.br}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {carregandoBandejas ? (
+              <Spinner className="h-5 w-5" />
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-gray-100 dark:border-slate-700">
+                <table className="w-full min-w-[820px] text-sm">
+                  <thead>
+                    <tr className="bg-gray-50 text-xs uppercase text-gray-500 dark:bg-slate-700/40 dark:text-slate-400">
+                      <th className="px-3 py-2 text-left">Equipamento</th>
+                      <th className="px-3 py-2 text-right">Massa total (kg)</th>
+                      <th className="px-3 py-2 text-right">Massa vazio (kg)</th>
+                      <th className="px-3 py-2 text-right">Massa bandejas (kg)</th>
+                      <th className="px-3 py-2 text-right">Níveis totais</th>
+                      <th className="px-3 py-2 text-right">Peso/nível (kg)</th>
+                      <th className="px-3 py-2 text-right">Níveis concluídos</th>
+                      <th className="px-3 py-2 text-right">Kg montado</th>
+                      <th className="px-3 py-2 text-right">% Avanço</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {linhasBandejas.map((l) => (
+                      <tr key={l.tag} className="border-t border-gray-100 dark:border-slate-700">
+                        <td className="px-3 py-1.5">
+                          {l.tag}
+                          {l.aConfirmar && (
+                            <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
+                              níveis a confirmar
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">{formatarKg(l.massaTotal)}</td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">{formatarKg(l.massaVazio)}</td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">{formatarKg(l.massaBandejas)}</td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">{l.niveisTotais}</td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">{formatarKg(l.pesoPorNivel, 1)}</td>
+                        <td className="px-3 py-1.5 text-right">
+                          <input
+                            type="number"
+                            min="0"
+                            className="w-24 rounded border border-gray-300 px-2 py-1 text-right text-sm dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
+                            value={bandejasValores[l.tag] ?? ''}
+                            onChange={(e) => setBandejasValores((v) => ({ ...v, [l.tag]: e.target.value }))}
+                          />
+                          {l.excedeTotal && <p className="mt-1 text-[11px] text-alert">acima dos {l.niveisTotais} níveis totais</p>}
+                          {l.regrediu && <p className="mt-1 text-[11px] text-alert">regrediu vs. semana anterior</p>}
+                        </td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">{formatarKg(l.kgMontado)}</td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">{formatarPercentual(l.percentualAvanco)}</td>
+                      </tr>
+                    ))}
+                    <tr className="border-t-2 border-navy bg-gray-50 font-semibold dark:border-slate-500 dark:bg-slate-700/40">
+                      <td className="px-3 py-2">TOTAL</td>
+                      <td colSpan={2} />
+                      <td className="px-3 py-2 text-right tabular-nums">{formatarKg(totalBandejas.massaBandejas)}</td>
+                      <td colSpan={3} />
+                      <td className="px-3 py-2 text-right tabular-nums">{formatarKg(totalBandejas.kgMontado)}</td>
+                      <td className="px-3 py-2 text-right tabular-nums">
+                        {formatarPercentual(totalBandejas.massaBandejas > 0 ? (totalBandejas.kgMontado / totalBandejas.massaBandejas) * 100 : null)}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={salvandoBandejas || !baseAtiva}
+              onClick={handleSalvarBandejas}
+              className="self-start rounded-lg bg-navy px-4 py-2 text-sm font-medium text-white hover:bg-navy/90 disabled:opacity-50 dark:bg-slate-700"
+            >
+              {salvandoBandejas ? <Spinner className="h-4 w-4" /> : 'Salvar níveis concluídos'}
             </button>
           </div>
         )}

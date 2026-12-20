@@ -16,6 +16,7 @@ import {
   calcularSpi,
   construirLinhasDoTempo,
   construirLinhasDoTempoBaseline,
+  construirLinhasDoTempoBandejas,
   farolSpi,
   montarLinhasTabela,
   percentualPrevistoAcumulado,
@@ -54,16 +55,17 @@ function useSnapshotsFase(fase, datas) {
 
   const linhasDoTempo = useMemo(() => (dados ? construirLinhasDoTempo(dados) : null), [dados])
   const baselineLinhasDoTempo = useMemo(() => (dados ? construirLinhasDoTempoBaseline(dados) : null), [dados])
+  const bandejaLinhasDoTempo = useMemo(() => (dados ? construirLinhasDoTempoBandejas(dados.lancamentosBandejas) : null), [dados])
 
   const snapshots = useMemo(() => {
     if (!dados || !linhasDoTempo) return null
     const mapa = new Map()
     for (const dataISO of datas) {
-      mapa.set(dataISO, calcularSnapshot({ itens: dados.baseAtiva?.itens ?? [], linhasDoTempo, baselineLinhasDoTempo }, dataISO))
+      mapa.set(dataISO, calcularSnapshot({ itens: dados.baseAtiva?.itens ?? [], linhasDoTempo, baselineLinhasDoTempo, bandejaLinhasDoTempo }, dataISO))
     }
     return mapa
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dados, linhasDoTempo, baselineLinhasDoTempo, datas.join(',')])
+  }, [dados, linhasDoTempo, baselineLinhasDoTempo, bandejaLinhasDoTempo, datas.join(',')])
 
   return { temBase: Boolean(dados?.baseAtiva), snapshots, erro, carregando: !dados && !erro }
 }
@@ -321,9 +323,12 @@ export default function AvintVisaoGeral({ dataReferencia, onMudarData }) {
                     const srGeral = sa.realizado + sb.realizado
                     const savancoGeral = spGeral > 0 ? (srGeral / spGeral) * 100 : 0
                     return (
-                      <tr key={sdef.codigo} className="border-t border-gray-50 dark:border-slate-700/50">
+                      <tr
+                        key={sdef.codigo}
+                        className={`border-t border-gray-50 dark:border-slate-700/50 ${sdef.indentado ? 'italic text-gray-400 dark:text-slate-500' : ''}`}
+                      >
                         <td className="px-3 py-1.5 text-gray-400">{sdef.codigo}</td>
-                        <td className="px-3 py-1.5 pl-6 text-gray-600 dark:text-slate-300">{sdef.titulo}</td>
+                        <td className={`px-3 py-1.5 text-gray-600 dark:text-slate-300 ${sdef.indentado ? 'pl-10' : 'pl-6'}`}>{sdef.titulo}</td>
                         <td className="px-3 py-1.5 text-right tabular-nums text-gray-600 dark:text-slate-300">{formatarKg(sa.previsto)}</td>
                         <td className="px-3 py-1.5 text-right tabular-nums text-gray-600 dark:text-slate-300">{formatarKg(sa.realizado)}</td>
                         <CelulaAvanco {...sa} cor={CORES_FASE.destilaria_fase_1} />

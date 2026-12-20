@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx'
 import { parseQualisoldaCarbono, parseQualisoldaInox } from './qualisoldaXlsxParse'
-import { combinarMontagemComPintura, percentualConsiderado } from './avintConfig'
+import { PESOS_SUBETAPA_EQUIPAMENTO, combinarMontagemComPintura, percentualConsiderado } from './avintConfig'
 
 // Extrai o Baseline QUALISOLDA (item 1.6 do prompt original) DIRETO dos
 // memoriais de cálculo (.xlsx) — reaproveita os parsers já existentes
@@ -30,8 +30,38 @@ function linhasDeIsometricosOuSuporte(itens) {
   return linhas
 }
 
+// O MC Equipamentos da QUALISOLDA (sheet "MC Equipamentos") já traz o
+// avanço quebrado nos mesmos 4 critérios pesados do MC da SB END —
+// IÇAMENTO/POSICIONAMENTO 24% + ALINHAMENTO/NIVELAMENTO 28% + FIXAÇÃO 28%
+// + FECHAMENTO DE TUBULAÇÃO 20% (confirmado nos 2 memoriais de
+// referência) — mas qualisoldaXlsxParse.js só extrai 3 colunas (percentual
+// Icamento/Alinhamento/Fixacao, já como CONTRIBUIÇÃO PONDERADA 0–100, ex.:
+// 24.0 = 100% de içamento) + percentualTotal (soma das 4 contribuições,
+// INCLUINDO fechamento, que não tem coluna própria extraída — ver
+// lerEquipamentos/qualisoldaXlsxParse.js). Por isso o % BRUTO (não
+// ponderado) de cada critério é recuperado dividindo pelo próprio peso, e
+// o de FECHAMENTO é obtido por diferença (percentualTotal - os outros 3) —
+// ver item 2 do pedido "Ajuste no casamento dos CRs + Bandejas".
 function linhasDeEquipamentos(equipamentos) {
-  return equipamentos.map((e) => ({ nomeOriginal: e.tag, tipo: 'equipamento', etapa: 'montagem', percentualReportado: e.percentualTotal ?? 0 }))
+  const linhas = []
+  for (const e of equipamentos) {
+    const icamentoWeighted = e.percentualIcamento ?? 0
+    const alinhamentoWeighted = e.percentualAlinhamento ?? 0
+    const fixacaoWeighted = e.percentualFixacao ?? 0
+    const totalWeighted = e.percentualTotal ?? 0
+    const fechamentoWeighted = Math.max(0, totalWeighted - icamentoWeighted - alinhamentoWeighted - fixacaoWeighted)
+
+    const brutos = {
+      icamento: icamentoWeighted / PESOS_SUBETAPA_EQUIPAMENTO.icamento,
+      alinhamento: alinhamentoWeighted / PESOS_SUBETAPA_EQUIPAMENTO.alinhamento,
+      fixacao: fixacaoWeighted / PESOS_SUBETAPA_EQUIPAMENTO.fixacao,
+      fechamento: fechamentoWeighted / PESOS_SUBETAPA_EQUIPAMENTO.fechamento,
+    }
+    for (const [subEtapa, percentualReportado] of Object.entries(brutos)) {
+      linhas.push({ nomeOriginal: e.tag, tipo: 'equipamento', etapa: subEtapa, percentualReportado: Math.min(100, Math.max(0, percentualReportado)) })
+    }
+  }
+  return linhas
 }
 
 function lerWorkbook(buffer, descricao) {
@@ -42,13 +72,25 @@ function lerWorkbook(buffer, descricao) {
   }
 }
 
+// Regra dos 80% NÃO entra mais aqui pra equipamento (ver item 2 do pedido
+// "Ajuste no casamento dos CRs + Bandejas"): precisa ser aplicada só UMA
+// vez, sobre a SOMA ponderada das 4 sub-etapas — isso só é possível depois
+// de combinar com o avanço atual das empresas, em calcularSnapshot
+// (avintIndicadores.js). Aqui grava-se o % bruto de cada sub-etapa (só
+// clampado); tubulação/suporte continuam com percentualConsiderado()
+// normal (clamp simples, sem regra de 80%).
+function percentualConsideradoBaseline(tipo, percentualReportado) {
+  if (tipo === 'equipamento') return Math.min(100, Math.max(0, Number(percentualReportado) || 0))
+  return percentualConsiderado(tipo, percentualReportado)
+}
+
 /** Baseline do escopo "Interligação de Carbono" — só tubulação + suportes (sem equipamentos, ver AVINT_ESCOPO_EMPRESAS). */
 export async function parseBaselineCarbono(arquivo) {
   const buffer = await arquivo.arrayBuffer()
   const workbook = lerWorkbook(buffer, 'Interligação de Carbono')
   const resultado = parseQualisoldaCarbono(workbook)
   const linhas = linhasDeIsometricosOuSuporte(resultado.itensTubulacao)
-  return linhas.map((l) => ({ ...l, percentualConsiderado: percentualConsiderado(l.tipo, l.percentualReportado) }))
+  return linhas.map((l) => ({ ...l, percentualConsiderado: percentualConsideradoBaseline(l.tipo, l.percentualReportado) }))
 }
 
 /** Baseline do escopo "Interligação de Inox e Equipamentos" — tubulação + suportes + equipamentos. */
@@ -57,7 +99,7 @@ export async function parseBaselineInoxEquipamentos(arquivo) {
   const workbook = lerWorkbook(buffer, 'Interligação de Inox e Equipamentos')
   const resultado = parseQualisoldaInox(workbook)
   const linhas = [...linhasDeIsometricosOuSuporte(resultado.itensTubulacao), ...linhasDeEquipamentos(resultado.equipamentos ?? [])]
-  return linhas.map((l) => ({ ...l, percentualConsiderado: percentualConsiderado(l.tipo, l.percentualReportado) }))
+  return linhas.map((l) => ({ ...l, percentualConsiderado: percentualConsideradoBaseline(l.tipo, l.percentualReportado) }))
 }
 
 /** Ponto de entrada único usado pela aba Input — `escopo`: 'carbono' | 'inox_equipamentos'. */

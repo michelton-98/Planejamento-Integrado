@@ -131,9 +131,14 @@ export default function AvintAlertasPainel({ fase, usuario, podeTratar = false, 
                 <div>
                   <span
                     className="mr-2 inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase text-white"
-                    style={{ backgroundColor: TIPO_COR[alerta.tipo] }}
+                    style={{ backgroundColor: alerta.detalhes?.informativo ? '#2f6fed' : TIPO_COR[alerta.tipo] }}
                   >
-                    {TIPO_LABEL[alerta.tipo]}
+                    {/* Linha exclusiva da Fase I (ver item 5 do pedido "Ajuste
+                    no casamento dos CRs + Bandejas") reaproveita o tipo
+                    'nao_encontrado' (coluna com check constraint fechado) só
+                    pra não precisar de migration — aqui troca o rótulo/cor
+                    pra deixar claro que não é erro. */}
+                    {alerta.detalhes?.informativo ? 'Informativo' : TIPO_LABEL[alerta.tipo]}
                   </span>
                   <span className="text-sm font-medium text-navy dark:text-slate-100">{alerta.titulo}</span>
                   {alerta.descricao && <p className="mt-1 text-xs text-gray-500 dark:text-slate-400">{alerta.descricao}</p>}

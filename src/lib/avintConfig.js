@@ -143,6 +143,147 @@ export const PESO_ETAPA_PADRAO = { fabricacao: 0.6, montagem: 0.4 }
 // 28 = 80, + fechamento 20 de fora).
 export const LIMITE_MEDICAO_EQUIPAMENTO = 0.8
 
+// --- Sub-etapas de equipamento (pedido "Ajuste no casamento dos CRs +
+// --- Bandejas", item 2) -------------------------------------------------
+//
+// O MC de equipamentos (SB END/QUALISOLDA) decompõe o avanço de CADA
+// equipamento em 4 critérios pesados — IÇAMENTO/POSICIONAMENTO 24% +
+// ALINHAMENTO/NIVELAMENTO 28% + FIXAÇÃO 28% + FECHAMENTO DE TUBULAÇÃO 20%
+// (confirmado nos 2 memoriais de referência) — em vez de um único "%
+// montagem" opaco. Quando o nome da tarefa do CR tem um COMENTÁRIO de
+// escopo (ver splitComentarioEscopo) identificando quais desses critérios
+// ela cobre (ex.: "E-716 – alinhamento e fixação"), o % reportado só vale
+// pros critérios identificados; sem comentário, vale pro equipamento
+// INTEIRO (comportamento antigo, ver calcularSnapshot/avintIndicadores.js).
+// A regra dos 80% (percentualConsiderado acima) passa a valer só sobre a
+// SOMA ponderada dos 4 critérios (ou sobre o valor "equipamento inteiro",
+// o que for maior) — nunca mais aplicada linha a linha no upload (ver
+// processarLinhasEnvio).
+export const SUBETAPAS_EQUIPAMENTO = ['icamento', 'alinhamento', 'fixacao', 'fechamento']
+
+export const PESOS_SUBETAPA_EQUIPAMENTO = { icamento: 0.24, alinhamento: 0.28, fixacao: 0.28, fechamento: 0.2 }
+
+export const SUBETAPA_EQUIPAMENTO_LABEL = {
+  icamento: 'Içamento/Posicionamento',
+  alinhamento: 'Alinhamento/Nivelamento',
+  fixacao: 'Fixação',
+  fechamento: 'Fechamento de tubulação',
+}
+
+// Palavra (já sem acento/maiúsculas, ver normalizarBase) -> sub-etapa que
+// ela identifica no comentário de uma tarefa. Lista pequena e configurável
+// — uma palavra nova só precisa de uma entrada aqui.
+const PALAVRA_POR_SUBETAPA_EQUIPAMENTO = {
+  ICAMENTO: 'icamento',
+  POSICIONAMENTO: 'icamento',
+  ALINHAMENTO: 'alinhamento',
+  NIVELAMENTO: 'alinhamento',
+  FIXACAO: 'fixacao',
+  FECHAMENTO: 'fechamento',
+}
+
+/** Quais sub-etapas (ver SUBETAPAS_EQUIPAMENTO) um comentário de tarefa identifica — [] se o comentário for null/vazio ou não reconhecer nenhuma palavra-chave (tarefa sem comentário de etapa vale pro equipamento inteiro, ver chamador). */
+export function identificarSubEtapasEquipamento(comentario) {
+  if (!comentario) return []
+  const base = normalizarBase(comentario)
+  const encontradas = new Set()
+  for (const [palavra, subEtapa] of Object.entries(PALAVRA_POR_SUBETAPA_EQUIPAMENTO)) {
+    if (base.includes(palavra)) encontradas.add(subEtapa)
+  }
+  return [...encontradas]
+}
+
+// --- Comentário de escopo no nome da tarefa (item 1 do pedido) ----------
+//
+// CRs reais trazem a TAG/linha seguida de um comentário livre depois de um
+// traço cercado de espaço (en-dash " – " ou hífen " - "), ex.: "E-716 –
+// alinhamento e fixação", "T-507A – montagem das bandejas". Separa na
+// PRIMEIRA ocorrência (um comentário também pode ter traço dentro, ex.
+// "Saldo do contrato – equipamentos a definir" — aqui o traço É o
+// separador real; não há caso observado de traço DENTRO da TAG em si).
+const REGEX_COMENTARIO_ESCOPO = /^(.*?)\s[–-]\s(.*)$/
+
+/** { tag, comentario } — comentario é null se o nome não tiver o padrão " – "/" - ". */
+export function splitComentarioEscopo(nomeCompleto) {
+  const texto = (nomeCompleto ?? '').toString().trim()
+  const match = REGEX_COMENTARIO_ESCOPO.exec(texto)
+  if (!match) return { tag: texto, comentario: null }
+  return { tag: match[1].trim(), comentario: match[2].trim() }
+}
+
+// --- Linhas contratuais ignoradas (item 4 do pedido) ---------------------
+// Lista pequena e configurável de PALAVRAS (sem acento/maiúsculas) que,
+// aparecendo em QUALQUER parte do nome completo da tarefa (TAG OU
+// comentário), fazem a linha ser ignorada no casamento — sem alerta de
+// erro (não é "não encontrado": é exclusão intencional, ex. "Saldo do
+// contrato – equipamentos a definir", "reserva técnica").
+export const PALAVRAS_IGNORAR_CONTRATUAL = ['SALDO DO CONTRATO', 'EQUIPAMENTOS A DEFINIR', 'RESERVA']
+
+export function ehLinhaContratual(nomeCompleto) {
+  const base = normalizarBase(nomeCompleto)
+  return PALAVRAS_IGNORAR_CONTRATUAL.some((palavra) => base.includes(palavra))
+}
+
+// --- Bandejas (item 3 do pedido) — tarefas de bandeja no CR são IGNORADAS
+// --- no casamento normal (controle manual à parte, ver avint_bandejas_
+// --- lancamentos/migration 0033) --------------------------------------
+export function ehTarefaBandeja(comentario) {
+  if (!comentario) return false
+  return normalizarBase(comentario).includes('BANDEJA')
+}
+
+// TAGs com bandejamento interno (ver MC EQUIPAMENTOS da SB END, colunas
+// MASSA/MASSA EQUIPAMENTO VAZIO/MASSA BANDEJAS) — níveis totais mantidos
+// em CÓDIGO (não em tabela nova, ver migration 0033/item 3h do pedido:
+// "se não ficar em código"). Editável aqui pra qualquer ajuste futuro.
+export const NIVEIS_TOTAIS_BANDEJA = {
+  'T-507A': 91,
+  'T-507B': 91,
+  'T-533': 70,
+  'T-552': 3,
+  'T-575': 1,
+  'D-632': 1,
+  'E-505': 1,
+}
+
+// D-632/E-505: nível único "provisório" (MC indica confirmar depois — ver
+// item 3b do pedido).
+export const NIVEIS_A_CONFIRMAR_BANDEJA = ['D-632', 'E-505']
+
+export const BANDEJAS_TAGS = Object.keys(NIVEIS_TOTAIS_BANDEJA)
+
+/** Sufixos usados pra dividir um equipamento com bandejamento em 2 itens na base de massas (ver item 3a do pedido) — "<TAG> – Torre" (massa vazia) e "<TAG> – Bandejas" (massa total − vazia). */
+export const SUFIXO_ITEM_TORRE = ' – Torre'
+export const SUFIXO_ITEM_BANDEJAS = ' – Bandejas'
+
+export function ehItemBandeja(nome) {
+  return (nome ?? '').endsWith(SUFIXO_ITEM_BANDEJAS)
+}
+
+export function ehItemTorreDividida(nome) {
+  return (nome ?? '').endsWith(SUFIXO_ITEM_TORRE)
+}
+
+/** TAG base de um item dividido (sem o sufixo " – Torre"/" – Bandejas") — null se o nome não for um item dividido. */
+export function tagBaseItemDividido(nome) {
+  if (ehItemTorreDividida(nome)) return nome.slice(0, -SUFIXO_ITEM_TORRE.length)
+  if (ehItemBandeja(nome)) return nome.slice(0, -SUFIXO_ITEM_BANDEJAS.length)
+  return null
+}
+
+// --- Linhas exclusivas da Fase I (item 5 do pedido) ---------------------
+// Linhas de tubulação que existem no CR/memorial da Fase I mas NÃO têm
+// contrapartida no MC da Fase II (por isso ficam fora da base espelhada,
+// mantendo a mesma massa nas 2 fases) — mostradas como alerta INFORMATIVO
+// ("linha exclusiva da Fase I"), não como erro de casamento.
+export const LINHAS_EXCLUSIVAS_FASE_I = ['3" P-231708-C1b/215-NR-0-2308', '1/2" P-231709-C1b/215-NR-0-2308']
+
+export function ehLinhaExclusivaFaseI(nomeOriginal, tipo) {
+  if (tipo !== 'tubulacao') return false
+  const chave = normalizarChave(nomeOriginal, tipo)
+  return LINHAS_EXCLUSIVAS_FASE_I.some((n) => normalizarChave(n, 'tubulacao') === chave)
+}
+
 export function percentualConsiderado(tipo, percentualReportado) {
   const reportado = Number(percentualReportado) || 0
   if (tipo !== 'equipamento') return Math.min(100, Math.max(0, reportado))
@@ -185,6 +326,17 @@ export const CATEGORIA_EQUIP_LABEL = Object.fromEntries(CATEGORIAS_EQUIPAMENTO.m
 /** TAG (normalizada por normalizarChave) -> categoria que sobrescreve a categoria_equipamento gravada no banco. */
 export const CATEGORIA_EQUIPAMENTO_POR_TAG = {
   'E-720': 'condensador_evaporativo',
+  // Equipamentos com bandejamento interno (ver item 3a do pedido "Ajuste
+  // no casamento dos CRs + Bandejas"): divididos em "<TAG> – Torre"/
+  // "<TAG> – Bandejas" na base de massas — as 2 metades ficam em Torres
+  // (5.1), mesmo quando a classificação crua do MC for "EQUIPAMENTO" (ex.
+  // D-632/E-505/T-575 — ver EQUIPAMENTOS sheet do MC da SB END).
+  ...Object.fromEntries(
+    ['T-507A', 'T-507B', 'T-533', 'T-552', 'T-575', 'D-632', 'E-505'].flatMap((tag) => [
+      [`${tag} – Torre`, 'torre'],
+      [`${tag} – Bandejas`, 'torre'],
+    ]),
+  ),
 }
 
 // CATEGORIA_POR_TAG_NORMALIZADA é montado mais abaixo, logo após

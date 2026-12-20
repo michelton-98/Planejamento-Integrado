@@ -4,12 +4,12 @@ import {
   PESO_ETAPA_PADRAO,
   combinarMontagemComPintura,
   configAreaGemea,
+  ehLinhaExclusivaFaseI,
   empresaCobreEquipamento,
   empresasDaFase,
   escopoEmpresa,
   faseTemBaseline,
   normalizarChave,
-  percentualConsiderado,
   traduzirCodigoArea,
   tituloEscopoQualisolda,
   tituloFase,
@@ -226,7 +226,50 @@ export async function fetchDadosIndicadoresFase(fase) {
     }
   }
 
-  return { baseAtiva, envios: enviosSemanais, itensPorEnvio, enviosBaseline, itensPorEnvioBaseline }
+  const lancamentosBandejas = await fetchBandejasLancamentos(fase)
+
+  return { baseAtiva, envios: enviosSemanais, itensPorEnvio, enviosBaseline, itensPorEnvioBaseline, lancamentosBandejas }
+}
+
+// --- Bandejas (controle manual semanal — item 3 do pedido "Ajuste no
+//     casamento dos CRs + Bandejas"/migration 0033) ------------------------
+
+/**
+ * Degrada graciosamente (devolve []) enquanto a migration 0033 ainda não
+ * foi aplicada — Visão Geral/Fluxos precisam continuar funcionando
+ * normalmente ANTES da migration rodar (ver instrução do pedido: "crie a
+ * migration, NÃO aplique"); só a sub-aba "Bandejas" fica sem dado até lá.
+ */
+export async function fetchBandejasLancamentos(fase) {
+  try {
+    return await selecionarTudoEmLotes(() => supabase.from('avint_bandejas_lancamentos').select('*').eq('fase', fase))
+  } catch (err) {
+    if (err?.message?.includes('avint_bandejas_lancamentos')) return []
+    throw err
+  }
+}
+
+/**
+ * Registra o(s) nível(eis) concluído(s) (acumulado) de 1 ou mais
+ * equipamentos com bandejamento, numa data de referência — upsert por
+ * (fase, tag, data_referencia): reenvio da MESMA data substitui o valor
+ * anterior (mesmo espírito dos outros envios do Avanço Integrado), datas
+ * diferentes formam o histórico semanal (ver item 3c do pedido).
+ */
+export async function lancarNiveisBandeja({ fase, tag, dataReferencia, niveisConcluidos, observacao, usuario }) {
+  const { error } = await supabase.from('avint_bandejas_lancamentos').upsert(
+    {
+      fase,
+      tag,
+      data_referencia: dataReferencia,
+      niveis_concluidos: niveisConcluidos,
+      observacao: observacao ?? null,
+      criado_por: usuario?.id ?? null,
+      criado_por_nome: usuario?.nome ?? usuario?.email ?? null,
+    },
+    { onConflict: 'fase,tag,data_referencia' },
+  )
+  if (error) throw error
 }
 
 // --- Alertas ------------------------------------------------------------
@@ -264,7 +307,30 @@ async function gerarAlertasDoEnvio({ envio, linhas, fase }) {
     })
   }
 
-  const linhasNaoCasadas = linhas.filter((l) => !l.casado)
+  // Linhas exclusivas da Fase I (item 5 do pedido "Ajuste no casamento dos
+  // CRs + Bandejas", ex. P-231708/P-231709 — tubulação inox sem
+  // contrapartida no MC da Fase II) viram alerta INFORMATIVO separado, não
+  // "erro de casamento": são uma exclusão CONHECIDA/esperada (mantém a
+  // mesma massa nas 2 fases), não um problema no arquivo ou na base.
+  const todasNaoCasadas = linhas.filter((l) => !l.casado)
+  const linhasExclusivasFaseI = todasNaoCasadas.filter((l) => ehLinhaExclusivaFaseI(l.itemNomeBruto, l.tipo))
+  const linhasNaoCasadas = todasNaoCasadas.filter((l) => !ehLinhaExclusivaFaseI(l.itemNomeBruto, l.tipo))
+
+  if (linhasExclusivasFaseI.length > 0) {
+    // Reaproveita o tipo 'nao_encontrado' (a coluna avint_alertas.tipo tem
+    // check constraint fechado — ver migration 0030; criar um tipo novo
+    // exigiria migration só pra isso) com `detalhes.informativo` marcando
+    // que NÃO é erro — ver AvintAlertasPainel.jsx (exibição diferenciada).
+    alertas.push({
+      fase,
+      tipo: 'nao_encontrado',
+      data_referencia: envio.data_referencia,
+      envio_id: envio.id,
+      titulo: `${linhasExclusivasFaseI.length} linha(s) exclusiva(s) da Fase I em ${envio.empresa}`,
+      descricao: 'Linhas que só existem no cronograma/memorial da Fase I (sem contrapartida no MC da Fase II) — fora da base de propósito, pra manter a mesma massa nas 2 fases. Não é erro.',
+      detalhes: { informativo: true, motivo: 'linha_exclusiva_fase1', itens: linhasExclusivasFaseI.slice(0, 100).map((l) => l.itemNomeBruto) },
+    })
+  }
   if (linhasNaoCasadas.length > 0) {
     alertas.push({
       fase,
@@ -503,7 +569,12 @@ export async function confirmarEnvioSemanal({ fase, empresa, dataReferencia, nom
     envio_id: novoEnvio.id,
     item_id: l.itemId,
     item_chave_bruta: l.itemChaveBruta,
-    item_nome_bruto: l.itemNomeBruto,
+    // Comentário de escopo (item 1 do pedido "Ajuste no casamento dos CRs +
+    // Bandejas", ex. "E-716 – alinhamento e fixação") guardado DENTRO de
+    // item_nome_bruto (sem coluna nova no banco) — splitComentarioEscopo
+    // recupera os 2 de volta pra exibição (ver construirLinhasDoTempo em
+    // avintIndicadores.js).
+    item_nome_bruto: l.comentario ? `${l.itemNomeBruto} – ${l.comentario}` : l.itemNomeBruto,
     etapa: l.etapa,
     percentual_reportado: l.percentualReportado,
     percentual_considerado: l.percentualConsiderado,
@@ -652,6 +723,15 @@ export async function montarBaselineQualisolda(escopo, dataReferencia, baseItens
     }
   }
 
+  // Tabela antiga (migration 0024) guarda o avanço de equipamento em 3
+  // critérios pesados 30/35/35 (içamento/alinhamento/fixação, sem
+  // "fechamento" — coluna que só existe nos memoriais mais novos, ver
+  // avintQualisoldaBaselineParse.js) — já como CONTRIBUIÇÃO PONDERADA 0–100
+  // (ex.: 30 = 100% de içamento). Convertido aqui pro mesmo modelo de 4
+  // sub-etapas usado em todo o resto do Avanço Integrado (ver item 2 do
+  // pedido "Ajuste no casamento dos CRs + Bandejas"); fechamento fica
+  // sempre 0 (nunca existiu nesta fonte).
+  const PESOS_ANTIGO = { icamento: 0.3, alinhamento: 0.35, fixacao: 0.35 }
   const { data: itensEquip } = await supabase.from('avanco_itens_equipamento').select('*').eq('arquivo_id', arquivo.id)
   for (const item of itensEquip ?? []) {
     if (escopoQualisolda && !empresaCobreEquipamento(escopoQualisolda, normalizarChave(item.tag, 'equipamento'))) continue
@@ -660,18 +740,30 @@ export async function montarBaselineQualisolda(escopo, dataReferencia, baseItens
     // padronização da EAP / comentário em casarItem (avintRegras.js).
     const massaOriginal = Number(item.peso_total) || null
     const encontrado = casarItem(indiceBase, item.tag, 'equipamento', usoPorChave, { massaReferencia: massaOriginal })
-    linhas.push({
-      itemId: encontrado?.id ?? null,
-      nomeOriginal: item.tag,
-      tipo: 'equipamento',
-      etapa: 'montagem',
-      percentualReportado: Number(item.percentual_total) || 0,
-      massaOriginal,
-    })
+    const brutosSubEtapa = {
+      icamento: (Number(item.percentual_icamento) || 0) / PESOS_ANTIGO.icamento,
+      alinhamento: (Number(item.percentual_alinhamento) || 0) / PESOS_ANTIGO.alinhamento,
+      fixacao: (Number(item.percentual_fixacao) || 0) / PESOS_ANTIGO.fixacao,
+      fechamento: 0,
+    }
+    for (const [etapa, percentualReportado] of Object.entries(brutosSubEtapa)) {
+      linhas.push({
+        itemId: encontrado?.id ?? null,
+        nomeOriginal: item.tag,
+        tipo: 'equipamento',
+        etapa,
+        percentualReportado: Math.min(100, Math.max(0, percentualReportado)),
+        massaOriginal,
+      })
+    }
   }
 
   return {
-    linhas: linhas.map((l) => ({ ...l, percentualConsiderado: percentualConsiderado(l.tipo, l.percentualReportado) })),
+    // Regra dos 80% NÃO entra aqui pra equipamento (ver item 2 do pedido
+    // "Ajuste no casamento dos CRs + Bandejas") — só sobre a soma ponderada
+    // das 4 sub-etapas, em calcularSnapshot (avintIndicadores.js); pra
+    // tubulação/suporte é clamp simples mesmo, igual sempre foi.
+    linhas: linhas.map((l) => ({ ...l, percentualConsiderado: Math.min(100, Math.max(0, Number(l.percentualReportado) || 0)) })),
     dataReferenciaReal: arquivo.data_referencia,
   }
 }

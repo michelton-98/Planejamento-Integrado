@@ -25,7 +25,7 @@ import {
   tituloFase,
 } from '../../lib/avintConfig'
 import { fetchAlertas, fetchDadosIndicadoresFase } from '../../lib/avintData'
-import { calcularSnapshot, construirLinhasDoTempo, construirLinhasDoTempoBaseline } from '../../lib/avintIndicadores'
+import { calcularSnapshot, construirLinhasDoTempo, construirLinhasDoTempoBaseline, construirLinhasDoTempoBandejas } from '../../lib/avintIndicadores'
 
 // Árvore da aba Fluxos — EAP PADRÃO igual ao CR da SB END de Inox e
 // Equipamentos (Fase II), a mesma pra Fase I e Fase II (ver padronização
@@ -114,6 +114,10 @@ function construirArvore(fase, itens, snapshot, chavesComAlerta) {
       empresas: info?.empresas ?? [],
       ultimoEnvio: info?.ultimoEnvio ?? null,
       temAlerta: chavesComAlerta.has(item.chave_normalizada),
+      // Comentário de escopo (item 1 do pedido "Ajuste no casamento dos CRs
+      // + Bandejas", ex. "alinhamento e fixação") — reconstituído a partir
+      // de item_nome_bruto (ver splitComentarioEscopo/construirLinhasDoTempo).
+      comentarios: info?.comentarios ?? [],
     }
   }
 
@@ -272,6 +276,14 @@ function No({ no, nivel, forcarAberto }) {
               {no.categoriaBadge}
             </span>
           )}
+          {no.comentarios?.length > 0 && (
+            <span
+              className="shrink-0 truncate text-[11px] italic text-gray-400 dark:text-slate-500"
+              title={no.comentarios.join(' · ')}
+            >
+              ({no.comentarios.join(' · ')})
+            </span>
+          )}
         </div>
         <span className="text-xs text-gray-400">{no.diametro ? `∅${no.diametro}"` : '—'}</span>
         <span className="text-right text-xs text-gray-400">{formatarKg(no.massaEtapa)} kg</span>
@@ -378,7 +390,8 @@ export default function AvintFluxos({ dataReferencia, onMudarData }) {
     if (!dados?.baseAtiva) return null
     const linhasDoTempo = construirLinhasDoTempo(dados)
     const baselineLinhasDoTempo = construirLinhasDoTempoBaseline(dados)
-    const snapshot = calcularSnapshot({ itens: dados.baseAtiva.itens, linhasDoTempo, baselineLinhasDoTempo }, dataReferencia)
+    const bandejaLinhasDoTempo = construirLinhasDoTempoBandejas(dados.lancamentosBandejas)
+    const snapshot = calcularSnapshot({ itens: dados.baseAtiva.itens, linhasDoTempo, baselineLinhasDoTempo, bandejaLinhasDoTempo }, dataReferencia)
     const chavesComAlerta = new Set(alertas.map((a) => a.item_chave).filter(Boolean))
     return construirArvore(fase, dados.baseAtiva.itens, snapshot, chavesComAlerta)
   }, [fase, dados, alertas, dataReferencia])
