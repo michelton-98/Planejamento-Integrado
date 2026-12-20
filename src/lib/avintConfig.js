@@ -326,17 +326,15 @@ export const CATEGORIA_EQUIP_LABEL = Object.fromEntries(CATEGORIAS_EQUIPAMENTO.m
 /** TAG (normalizada por normalizarChave) -> categoria que sobrescreve a categoria_equipamento gravada no banco. */
 export const CATEGORIA_EQUIPAMENTO_POR_TAG = {
   'E-720': 'condensador_evaporativo',
-  // Equipamentos com bandejamento interno (ver item 3a do pedido "Ajuste
-  // no casamento dos CRs + Bandejas"): divididos em "<TAG> – Torre"/
-  // "<TAG> – Bandejas" na base de massas — as 2 metades ficam em Torres
-  // (5.1), mesmo quando a classificação crua do MC for "EQUIPAMENTO" (ex.
-  // D-632/E-505/T-575 — ver EQUIPAMENTOS sheet do MC da SB END).
-  ...Object.fromEntries(
-    ['T-507A', 'T-507B', 'T-533', 'T-552', 'T-575', 'D-632', 'E-505'].flatMap((tag) => [
-      [`${tag} – Torre`, 'torre'],
-      [`${tag} – Bandejas`, 'torre'],
-    ]),
-  ),
+  // Equipamentos com bandejamento interno (item 3a do pedido "Ajuste no
+  // casamento dos CRs + Bandejas"): "<TAG> – Torre"/"<TAG> – Bandejas"
+  // HERDAM a categoria_equipamento crua do item original na hora do split
+  // (ver script de divisão) — nenhuma sobrescrita aqui de propósito.
+  // T-507A/B, T-533, T-552 já são 'torre' no MC (ficam lá naturalmente);
+  // D-632/E-505/T-575 são 'equipamento' no MC e CONTINUAM em "Demais
+  // equipamentos" — o critério de aceite fixa Torres em 902.712 kg
+  // (inalterado), então as 2 metades desses 3 não migram de categoria, só
+  // a massa é que fica dividida em 2 linhas dentro da MESMA categoria.
 }
 
 // CATEGORIA_POR_TAG_NORMALIZADA é montado mais abaixo, logo após

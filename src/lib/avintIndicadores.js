@@ -323,7 +323,15 @@ export function calcularSnapshot({ itens, linhasDoTempo, baselineLinhasDoTempo, 
       // dentro de Torres — bucket PARALELO, não substitui o `equip:torre`
       // acima (cuja soma precisa continuar batendo com a massa total da
       // Torre, Torre+Bandejas juntas).
-      if (ehItemBandeja(item.nome)) acumularCategoria('equip:torre:bandeja', massaEtapa, massaRealizada)
+      // Só entra no subitem "Bandejamento interno" quando a categoria
+      // efetiva do item É Torres (T-507A/B, T-533, T-552) — D-632/E-505/
+      // T-575 são 'equipamento' e ficam em Demais equipamentos (ver
+      // critério de aceite: Torres = 902.712 kg inalterado); contá-los
+      // aqui também faria o subitem 5.1.1 somar mais do que a própria
+      // linha-mãe 5.1.
+      if (ehItemBandeja(item.nome) && categoriaEquipamentoEfetiva(item) === 'torre') {
+        acumularCategoria('equip:torre:bandeja', massaEtapa, massaRealizada)
+      }
     } else if (item.tipo === 'suporte') {
       acumularCategoria(`sup:${etapa}`, massaEtapa, massaRealizada)
     } else {
