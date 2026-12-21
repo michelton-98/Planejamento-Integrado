@@ -55,7 +55,7 @@ export default function AvancoIntegrado() {
         </div>
 
         {aba === 'visao-geral' && <AvintVisaoGeral dataReferencia={dataReferencia} onMudarData={setDataReferencia} />}
-        {aba === 'fluxos' && <AvintFluxos dataReferencia={dataReferencia} onMudarData={setDataReferencia} />}
+        {aba === 'fluxos' && <AvintFluxos dataReferencia={dataReferencia} onMudarData={setDataReferencia} usuario={usuario} podeTratar={podeInput} />}
         {aba === 'input' && podeInput && <AvintInput usuario={usuario} />}
       </div>
     </main>

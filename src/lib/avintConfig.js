@@ -236,19 +236,22 @@ export function ehTarefaBandeja(comentario) {
 // MASSA/MASSA EQUIPAMENTO VAZIO/MASSA BANDEJAS) — níveis totais mantidos
 // em CÓDIGO (não em tabela nova, ver migration 0033/item 3h do pedido:
 // "se não ficar em código"). Editável aqui pra qualquer ajuste futuro.
+//
+// Só T-507A/T-507B/T-533 têm bandejas A MONTAR em campo (ver pedido
+// "Correções no Avanço Integrado + Bandejas", item 2) — T-552, T-575,
+// D-632 e E-505 já vêm com as bandejas montadas de fábrica pelo
+// fornecedor, por isso NÃO são divididas em Torre/Bandejas na base de
+// massas (voltam a contar como equipamento inteiro, 100% içamento/
+// alinhamento/fixação/fechamento + regra dos 80%).
 export const NIVEIS_TOTAIS_BANDEJA = {
   'T-507A': 91,
   'T-507B': 91,
   'T-533': 70,
-  'T-552': 3,
-  'T-575': 1,
-  'D-632': 1,
-  'E-505': 1,
 }
 
-// D-632/E-505: nível único "provisório" (MC indica confirmar depois — ver
-// item 3b do pedido).
-export const NIVEIS_A_CONFIRMAR_BANDEJA = ['D-632', 'E-505']
+// Nenhuma TAG com "níveis a confirmar" nesta lista reduzida — D-632/E-505
+// saíram do controle manual de bandejas (ver item 2 do pedido).
+export const NIVEIS_A_CONFIRMAR_BANDEJA = []
 
 export const BANDEJAS_TAGS = Object.keys(NIVEIS_TOTAIS_BANDEJA)
 
@@ -282,6 +285,67 @@ export function ehLinhaExclusivaFaseI(nomeOriginal, tipo) {
   if (tipo !== 'tubulacao') return false
   const chave = normalizarChave(nomeOriginal, tipo)
   return LINHAS_EXCLUSIVAS_FASE_I.some((n) => normalizarChave(n, 'tubulacao') === chave)
+}
+
+// --- Textos/cores dos alertas (item 3 do pedido "Correções no Avanço
+// --- Integrado + Bandejas") — ÚNICA fonte pro rótulo/cor/orientação de
+// --- cada alerta, reaproveitada pelo painel da aba Input, pelo resumo da
+// --- Visão Geral e pelo cartão interativo da aba Fluxos (nunca duplicar
+// --- esse texto em mais de um componente).
+export const TIPO_ALERTA_LABEL = {
+  multi_empresa: 'Multi-empresa',
+  fora_escopo: 'Fora de escopo',
+  nao_encontrado: 'Não encontrado',
+  regressao: 'Regressão',
+  sem_envio: 'Sem envio',
+}
+
+export const TIPO_ALERTA_COR = {
+  multi_empresa: '#a9791f',
+  fora_escopo: '#d1495b',
+  nao_encontrado: '#8a949e',
+  regressao: '#d1495b',
+  sem_envio: '#2f6fed',
+}
+
+// "linha exclusiva da Fase I" reaproveita o tipo 'nao_encontrado' (a
+// coluna avint_alertas.tipo tem check constraint fechado — ver migration
+// 0030; criar um tipo novo exigiria migration só pra isso), marcado por
+// `detalhes.informativo`/`detalhes.motivo` — ver gerarAlertasDoEnvio em
+// avintData.js. Rótulo/cor abaixo tratam esse caso à parte, ANTES de
+// caírem no TIPO_ALERTA_LABEL/COR genérico por tipo.
+const MOTIVO_INFORMATIVO_LABEL = {
+  linha_exclusiva_fase1: 'Linha exclusiva da Fase I',
+}
+
+export function rotuloAlerta(alerta) {
+  if (alerta?.detalhes?.informativo) return MOTIVO_INFORMATIVO_LABEL[alerta.detalhes.motivo] ?? 'Informativo'
+  return TIPO_ALERTA_LABEL[alerta?.tipo] ?? alerta?.tipo ?? '—'
+}
+
+export function corAlerta(alerta) {
+  if (alerta?.detalhes?.informativo) return '#2f6fed'
+  return TIPO_ALERTA_COR[alerta?.tipo] ?? '#8a949e'
+}
+
+// "O que fazer" — 1 orientação curta por tipo (item 3 do pedido), mostrada
+// no cartão de alerta da aba Fluxos e reaproveitada em qualquer outro
+// lugar que explique o alerta pro usuário.
+const ORIENTACAO_POR_TIPO = {
+  multi_empresa: 'Duas empresas reportaram avanço nesta linha. Confirme com as empresas quem executa; depois marque como tratado.',
+  fora_escopo: 'A empresa reportou um item fora do escopo dela. Peça a correção do cronograma ou valide a exceção.',
+  nao_encontrado: 'O nome/TAG do cronograma não existe na base de massas. Verifique a grafia ou se a linha é exclusiva de outra fase.',
+  regressao: 'O % reportado caiu em relação ao envio anterior. Peça confirmação à empresa.',
+  sem_envio: 'A empresa não enviou o cronograma nesta semana.',
+}
+
+const ORIENTACAO_INFORMATIVA = {
+  linha_exclusiva_fase1: 'Linha esperada só nesta fase (sem contrapartida na outra) — não precisa de ação, é só informativo.',
+}
+
+export function orientacaoAlerta(alerta) {
+  if (alerta?.detalhes?.informativo) return ORIENTACAO_INFORMATIVA[alerta.detalhes.motivo] ?? 'Alerta informativo — não precisa de ação.'
+  return ORIENTACAO_POR_TIPO[alerta?.tipo] ?? null
 }
 
 export function percentualConsiderado(tipo, percentualReportado) {

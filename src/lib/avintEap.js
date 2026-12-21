@@ -13,7 +13,21 @@
 // da Fase II (SB END reaproveita a numeração) e caímos num fallback por
 // prefixo/descrição só quando não casa (ver item 2 do pedido original).
 import eapFaseIIDados from './avintEapFaseIIDados.json'
-import { configAreaGemea, traduzirCodigoArea } from './avintConfig'
+import { configAreaGemea, ehItemBandeja, ehItemTorreDividida, tagBaseItemDividido, traduzirCodigoArea } from './avintConfig'
+
+/**
+ * Sufixo " (Torre)"/" (Bandejas)" pro tagExibicao de um item dividido (ver
+ * item 1 do pedido "Correções no Avanço Integrado": T-507A/B/T-533 casam
+ * pela TAG BASE com a EAP padrão da SB END — ficam na MESMA família/
+ * subgrupo da torre original — mas precisam de algo que distinga as 2
+ * linhas na árvore, já que o tagExibicao da EAP (ex. "T-507 A*") é
+ * IDÊNTICO pras duas metades.
+ */
+function comSufixoDivisao(tagExibicao, nomeOriginal) {
+  if (ehItemTorreDividida(nomeOriginal)) return `${tagExibicao} (Torre)`
+  if (ehItemBandeja(nomeOriginal)) return `${tagExibicao} (Bandejas)`
+  return tagExibicao
+}
 
 const REGEX_ACENTOS_NFD = /[̀-ͯ]/g
 
@@ -96,8 +110,13 @@ export const EAP_SUPORTES = [
 // --- Fase II: classificação por dados extraídos do XML da SB END --------
 
 export function classificarEquipamentoFaseII(item) {
-  const info = eapFaseIIDados.inox.equipamentos[chaveTagEstrita(item.nome)]
-  if (info) return { familia: info.familia, subgrupo: info.subgrupo, tagExibicao: info.tagExibicao, origem: 'xml' }
+  // Item dividido Torre/Bandejas (ver item 1 do pedido "Correções no
+  // Avanço Integrado + Bandejas"): casa pela TAG BASE (sem o sufixo " –
+  // Torre"/" – Bandejas"), senão cai no fallback "A classificar" — a EAP
+  // padrão da SB END não conhece esse sufixo, só a TAG do equipamento.
+  const tagBase = tagBaseItemDividido(item.nome) ?? item.nome
+  const info = eapFaseIIDados.inox.equipamentos[chaveTagEstrita(tagBase)]
+  if (info) return { familia: info.familia, subgrupo: info.subgrupo, tagExibicao: comSufixoDivisao(info.tagExibicao, item.nome), origem: 'xml' }
   return { familia: EAP_EQUIPAMENTOS_CODIGO_EXTRA.titulo, subgrupo: null, tagExibicao: item.nome, origem: 'sem-correspondencia' }
 }
 
@@ -234,16 +253,21 @@ function classificarPorDescricao(descricaoNorm) {
 }
 
 export function classificarEquipamentoFaseI(item, fase = 'destilaria_fase_1') {
+  // Item dividido Torre/Bandejas (ver item 1 do pedido "Correções no
+  // Avanço Integrado + Bandejas"): casa pela TAG BASE (sem o sufixo " –
+  // Torre"/" – Bandejas") — a EAP/espelhamento não conhecem esse sufixo.
+  const tagBase = tagBaseItemDividido(item.nome) ?? item.nome
+
   // TAGs com código de área embutido (ex.: "TK-2308002") precisam
   // "destraduzir" pra bater com a TAG da Fase II ("TK-2408002") antes de
   // comparar — mesma lógica de classificarTubulacaoFaseI. traduzirCodigoArea
   // é inofensivo em TAGs sem esse padrão (ex.: "E-720", "LG-514"), então dá
   // pra aplicar incondicionalmente (ver pedido "ajustes do espelhamento").
   const areaGemea = configAreaGemea(fase)
-  const nomeParaComparar = areaGemea ? traduzirCodigoArea(item.nome, areaGemea.codigoArea, areaGemea.codigoAreaEspelhada) : item.nome
+  const nomeParaComparar = areaGemea ? traduzirCodigoArea(tagBase, areaGemea.codigoArea, areaGemea.codigoAreaEspelhada) : tagBase
   const chaveFamilia = chaveTagFamilia(nomeParaComparar)
   const match = EQUIP_FASE_II_POR_CHAVE_FAMILIA.get(chaveFamilia)
-  if (match) return { familia: match.familia, subgrupo: match.subgrupo, tagExibicao: match.tagExibicao, origem: 'tag' }
+  if (match) return { familia: match.familia, subgrupo: match.subgrupo, tagExibicao: comSufixoDivisao(match.tagExibicao, item.nome), origem: 'tag' }
 
   // Prefixo comparado SEM hífen (ver chaveTagFamilia) — a base real tem
   // variação de grafia (ex.: "FT-D-2108" pro mesmo prefixo "FTD-").
@@ -254,7 +278,7 @@ export function classificarEquipamentoFaseI(item, fase = 'destilaria_fase_1') {
 
   const temBandeja = descNorm.includes('BANDEJA')
   const subgrupo = temBandeja ? (familia === 'COLUNAS' ? 'TORRES COM BANDEJAS' : 'COM BANDEJAMENTO') : null
-  return { familia, subgrupo, tagExibicao: item.nome, origem: prefixoEntry ? 'prefixo' : 'descricao' }
+  return { familia, subgrupo, tagExibicao: comSufixoDivisao(tagBase, item.nome), origem: prefixoEntry ? 'prefixo' : 'descricao' }
 }
 
 // --- TAG duplicada (item 5 do pedido) -------------------------------------

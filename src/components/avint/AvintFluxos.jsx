@@ -26,6 +26,7 @@ import {
 } from '../../lib/avintConfig'
 import { fetchAlertas, fetchDadosIndicadoresFase } from '../../lib/avintData'
 import { calcularSnapshot, construirLinhasDoTempo, construirLinhasDoTempoBaseline, construirLinhasDoTempoBandejas } from '../../lib/avintIndicadores'
+import AvintAlertaPopover from './AvintAlertaPopover'
 
 // Árvore da aba Fluxos — EAP PADRÃO igual ao CR da SB END de Inox e
 // Equipamentos (Fase II), a mesma pra Fase I e Fase II (ver padronização
@@ -91,7 +92,7 @@ function inserir(raiz, caminho, leaf) {
   atual.filhos.set(leaf.chave, leaf)
 }
 
-function construirArvore(fase, itens, snapshot, chavesComAlerta) {
+function construirArvore(fase, itens, snapshot, alertasPorChave) {
   const infoPorItemEtapa = new Map(snapshot.porItem.map((l) => [`${l.itemId}|${l.etapa}`, l]))
 
   function noLeaf(item, etapa, tagExibicao) {
@@ -113,7 +114,11 @@ function construirArvore(fase, itens, snapshot, chavesComAlerta) {
       percentualReportado: info?.percentualReportado ?? 0,
       empresas: info?.empresas ?? [],
       ultimoEnvio: info?.ultimoEnvio ?? null,
-      temAlerta: chavesComAlerta.has(item.chave_normalizada),
+      // Alertas ABERTOS deste item (ver item 3 do pedido "Correções no
+      // Avanço Integrado + Bandejas": cartão interativo ao clicar no ⚠) —
+      // guarda os objetos de verdade (não só um boolean) pra alimentar o
+      // popover sem precisar buscar de novo.
+      alertasAbertos: alertasPorChave.get(item.chave_normalizada) ?? [],
       // Comentário de escopo (item 1 do pedido "Ajuste no casamento dos CRs
       // + Bandejas", ex. "alinhamento e fixação") — reconstituído a partir
       // de item_nome_bruto (ver splitComentarioEscopo/construirLinhasDoTempo).
@@ -199,21 +204,28 @@ function construirArvore(fase, itens, snapshot, chavesComAlerta) {
   // com "Torres com bandejas" dentro, tem mais itens físicos do que filhos
   // diretos no Map).
   function agregar(no) {
-    if (no.tipo === 'leaf') return { massaEtapa: no.massaEtapa, massaRealizada: no.massaRealizada, totalFolhas: 1 }
+    if (no.tipo === 'leaf') return { massaEtapa: no.massaEtapa, massaRealizada: no.massaRealizada, totalFolhas: 1, alertas: no.alertasAbertos }
     let massaEtapa = 0
     let massaRealizada = 0
     let totalFolhas = 0
+    let alertas = []
     for (const filho of no.filhos.values()) {
       const r = agregar(filho)
       massaEtapa += r.massaEtapa
       massaRealizada += r.massaRealizada
       totalFolhas += r.totalFolhas
+      alertas = alertas.concat(r.alertas)
     }
     no.massaEtapa = massaEtapa
     no.massaRealizada = massaRealizada
     no.percentual = massaEtapa > 0 ? (massaRealizada / massaEtapa) * 100 : 0
     no.totalFolhas = totalFolhas
-    return { massaEtapa, massaRealizada, totalFolhas }
+    // Alertas de TODOS os descendentes (não só filhos diretos — ver
+    // comentário acima sobre família com subgrupo) — pro ⚠ do grupo (item
+    // 3 do pedido: "mostre o ⚠ com o número de alertas abertos dos itens
+    // filhos").
+    no.alertasAbertos = alertas
+    return { massaEtapa, massaRealizada, totalFolhas, alertas }
   }
   agregar(raiz)
 
@@ -247,7 +259,48 @@ function BarraProgresso({ percentual }) {
   )
 }
 
-function No({ no, nivel, forcarAberto }) {
+/**
+ * Posição do popover de alertas ancorada perto do ⚠ clicado (item 3 do
+ * pedido) — clampada pra não estourar a viewport. `null` em telas
+ * estreitas (< 640px): o popover vira painel fixo na parte de baixo (ver
+ * AvintAlertaPopover.jsx), não faz sentido ancorar perto de um elemento
+ * que pode estar fora da área visível depois de rolar.
+ */
+function calcularAnchorPos(elemento) {
+  if (typeof window === 'undefined' || window.innerWidth < 640) return null
+  const rect = elemento.getBoundingClientRect()
+  const larguraPopover = 384
+  const alturaEstimada = 320
+  let left = rect.left
+  let top = rect.bottom + 4
+  if (left + larguraPopover > window.innerWidth - 16) left = Math.max(16, window.innerWidth - larguraPopover - 16)
+  if (top + alturaEstimada > window.innerHeight - 16) top = Math.max(16, rect.top - alturaEstimada - 4)
+  return { top, left }
+}
+
+/** Botão ⚠ interativo (item 3 do pedido "Correções no Avanço Integrado +
+ * Bandejas") — foco por teclado + aria-label, abre o popover de alertas
+ * ancorado nesta linha. `contagem` > 1 mostra o número (linha de
+ * grupo: soma dos filhos). */
+function BotaoAlerta({ alertas, titulo, onAbrir }) {
+  if (!alertas || alertas.length === 0) return null
+  return (
+    <button
+      type="button"
+      title={`${alertas.length} alerta${alertas.length === 1 ? '' : 's'} aberto${alertas.length === 1 ? '' : 's'}`}
+      aria-label={`${alertas.length} alerta${alertas.length === 1 ? '' : 's'} aberto${alertas.length === 1 ? '' : 's'} em ${titulo} — abrir detalhes`}
+      onClick={(e) => {
+        e.stopPropagation()
+        onAbrir(alertas, titulo, e.currentTarget)
+      }}
+      className="shrink-0 rounded px-1 text-alert hover:bg-alert/10 focus:outline-none focus:ring-2 focus:ring-alert/50"
+    >
+      ⚠{alertas.length > 1 ? <span className="ml-0.5 text-[11px] font-semibold">{alertas.length}</span> : null}
+    </button>
+  )
+}
+
+function No({ no, nivel, forcarAberto, onAbrirAlertas }) {
   const [aberto, setAberto] = useState(nivel < 1)
   const estaAberto = forcarAberto !== null ? forcarAberto : aberto
 
@@ -263,11 +316,7 @@ function No({ no, nivel, forcarAberto }) {
           {no.codigoPai}
         </span>
         <div className="flex min-w-0 items-center gap-2" style={{ paddingLeft: nivel * 16 }}>
-          {no.temAlerta && (
-            <span title="Há alertas relacionados a este item" className="text-alert">
-              ⚠
-            </span>
-          )}
+          <BotaoAlerta alertas={no.alertasAbertos} titulo={no.titulo} onAbrir={onAbrirAlertas} />
           <span className="truncate text-gray-700 dark:text-slate-300" title={no.titulo}>
             {no.titulo}
           </span>
@@ -313,18 +362,40 @@ function No({ no, nivel, forcarAberto }) {
   }
 
   const vazio = no.filhos.size === 0
+  // Linha de grupo: precisa aninhar o botão ⚠ (item 3 do pedido) dentro da
+  // área clicável de expandir/recolher — <button> dentro de <button> é
+  // HTML inválido, por isso esta linha virou um <div role="button"> com
+  // onKeyDown próprio (Enter/Espaço), não mais um <button> nativo.
   return (
     <div>
-      <button
-        type="button"
+      <div
+        role="button"
+        tabIndex={vazio ? -1 : 0}
         onClick={() => !vazio && setAberto((a) => !a)}
-        disabled={vazio}
-        className={`grid w-full items-center gap-2 border-b border-gray-100 px-2 py-2 text-left text-sm font-medium dark:border-slate-700 ${vazio ? 'cursor-default' : 'hover:bg-gray-50 dark:hover:bg-slate-700/40'}`}
+        onKeyDown={(e) => {
+          if (!vazio && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault()
+            setAberto((a) => !a)
+          }
+        }}
+        aria-disabled={vazio}
+        className={`grid w-full items-center gap-2 border-b border-gray-100 px-2 py-2 text-left text-sm font-medium dark:border-slate-700 ${vazio ? 'cursor-default' : 'cursor-pointer hover:bg-gray-50 dark:hover:bg-slate-700/40'}`}
         style={{ gridTemplateColumns: GRID_COLUNAS }}
       >
         <span className="text-xs text-gray-400">{no.codigo}</span>
         <span className="flex min-w-0 items-center gap-2" style={{ paddingLeft: nivel * 16 }}>
           {!vazio && <span className={`inline-block shrink-0 transition-transform ${estaAberto ? 'rotate-90' : ''}`}>▶</span>}
+          <BotaoAlerta
+            alertas={no.alertasAbertos}
+            titulo={no.titulo}
+            onAbrir={(alertas, titulo, elemento) => {
+              // Alerta de GRUPO (item 3 do pedido): expande o grupo + liga o
+              // filtro "Só com alerta" (reaproveita o mecanismo já existente
+              // de filtrar a árvore inteira) além de abrir o popover.
+              setAberto(true)
+              onAbrirAlertas(alertas, titulo, elemento, true)
+            }}
+          />
           <span className={`truncate ${vazio ? 'text-gray-400 dark:text-slate-500' : 'text-navy dark:text-slate-100'}`}>{no.titulo}</span>
           <span className="shrink-0 text-xs font-normal text-gray-400">
             ({no.totalFolhas} {no.totalFolhas === 1 ? 'item' : 'itens'})
@@ -341,11 +412,11 @@ function No({ no, nivel, forcarAberto }) {
         <span />
         <span />
         <span />
-      </button>
+      </div>
       {estaAberto && !vazio && (
         <div>
           {[...no.filhos.values()].map((filho) => (
-            <No key={filho.chave ?? filho.titulo} no={filho} nivel={nivel + 1} forcarAberto={forcarAberto} />
+            <No key={filho.chave ?? filho.titulo} no={filho} nivel={nivel + 1} forcarAberto={forcarAberto} onAbrirAlertas={onAbrirAlertas} />
           ))}
         </div>
       )}
@@ -353,7 +424,7 @@ function No({ no, nivel, forcarAberto }) {
   )
 }
 
-export default function AvintFluxos({ dataReferencia, onMudarData }) {
+export default function AvintFluxos({ dataReferencia, onMudarData, usuario, podeTratar = false }) {
   const [fase, setFase] = useState(FASES_AVINT[0].chave)
   const quartas = useMemo(() => listarQuartasFeiras(), [])
   const [dados, setDados] = useState(null)
@@ -368,6 +439,30 @@ export default function AvintFluxos({ dataReferencia, onMudarData }) {
   const [soComAlerta, setSoComAlerta] = useState(false)
   const [soNaoIniciados, setSoNaoIniciados] = useState(false)
   const [forcarAberto, setForcarAberto] = useState(null)
+
+  // Popover de alertas (item 3 do pedido "Correções no Avanço Integrado +
+  // Bandejas") — guarda só os IDs (não os objetos): o popover deriva a
+  // lista de alertas AO VIVO de `alertas` a cada render, então "Marcar
+  // como tratado" atualiza o cartão na hora (sem recarregar a página) e
+  // fecha sozinho quando o último alerta daquele item é tratado.
+  const [popover, setPopover] = useState(null) // { alertaIds, titulo, anchorPos } | null
+
+  function handleAbrirAlertas(alertasDoItem, titulo, elemento, isGrupo = false) {
+    const alertaIds = alertasDoItem.map((a) => a.id)
+    const anchorPos = calcularAnchorPos(elemento)
+    setPopover({ alertaIds, titulo, anchorPos })
+    // Grupo (item 3 do pedido: "ao clicar, expanda o grupo e filtre os
+    // filhos com alerta") — reaproveita o filtro "Só com alerta" já
+    // existente em vez de implementar um filtro de subárvore separado.
+    if (isGrupo) setSoComAlerta(true)
+  }
+
+  function handleTratado() {
+    // tratarAlerta já gravou no banco (ver AvintAlertaPopover) — aqui só
+    // remove da lista local (buscamos só status:'aberto'), que recalcula a
+    // árvore e o próprio popover (derivado de `alertas`) automaticamente.
+    fetchAlertas(fase, { status: 'aberto' }).then(setAlertas)
+  }
 
   useEffect(() => {
     let ativo = true
@@ -392,8 +487,13 @@ export default function AvintFluxos({ dataReferencia, onMudarData }) {
     const baselineLinhasDoTempo = construirLinhasDoTempoBaseline(dados)
     const bandejaLinhasDoTempo = construirLinhasDoTempoBandejas(dados.lancamentosBandejas)
     const snapshot = calcularSnapshot({ itens: dados.baseAtiva.itens, linhasDoTempo, baselineLinhasDoTempo, bandejaLinhasDoTempo }, dataReferencia)
-    const chavesComAlerta = new Set(alertas.map((a) => a.item_chave).filter(Boolean))
-    return construirArvore(fase, dados.baseAtiva.itens, snapshot, chavesComAlerta)
+    const alertasPorChave = new Map()
+    for (const a of alertas) {
+      if (!a.item_chave) continue
+      if (!alertasPorChave.has(a.item_chave)) alertasPorChave.set(a.item_chave, [])
+      alertasPorChave.get(a.item_chave).push(a)
+    }
+    return construirArvore(fase, dados.baseAtiva.itens, snapshot, alertasPorChave)
   }, [fase, dados, alertas, dataReferencia])
 
   const arvoreFiltrada = useMemo(() => {
@@ -404,11 +504,23 @@ export default function AvintFluxos({ dataReferencia, onMudarData }) {
       if (filtroMaterial && leaf.item.material !== filtroMaterial) return false
       if (filtroFaixa && leaf.item.faixa !== filtroFaixa) return false
       if (filtroEmpresa && !leaf.empresas.some((e) => e.empresa === filtroEmpresa)) return false
-      if (soComAlerta && !leaf.temAlerta) return false
+      if (soComAlerta && leaf.alertasAbertos.length === 0) return false
       if (soNaoIniciados && leaf.percentual > 0) return false
       return true
     })
   }, [arvore, busca, filtroMaterial, filtroFaixa, filtroEmpresa, soComAlerta, soNaoIniciados])
+
+  // Popover deriva a lista AO VIVO de `alertas` (ver handleTratado) — some
+  // sozinho quando o último alerta daquele item é tratado.
+  const alertasDoPopover = useMemo(() => {
+    if (!popover) return []
+    const idsSet = new Set(popover.alertaIds)
+    return alertas.filter((a) => idsSet.has(a.id))
+  }, [popover, alertas])
+
+  useEffect(() => {
+    if (popover && alertasDoPopover.length === 0) setPopover(null)
+  }, [popover, alertasDoPopover])
 
   if (erro) return <p className="text-sm text-alert">{erro}</p>
 
@@ -512,12 +624,23 @@ export default function AvintFluxos({ dataReferencia, onMudarData }) {
           ) : (
             <div key={forcarAberto === null ? 'livre' : String(forcarAberto)}>
               {[...arvoreFiltrada.filhos.values()].map((no) => (
-                <No key={no.chave ?? no.titulo} no={no} nivel={0} forcarAberto={forcarAberto} />
+                <No key={no.chave ?? no.titulo} no={no} nivel={0} forcarAberto={forcarAberto} onAbrirAlertas={handleAbrirAlertas} />
               ))}
             </div>
           )}
         </div>
       </div>
+      {popover && (
+        <AvintAlertaPopover
+          alertas={alertasDoPopover}
+          podeTratar={podeTratar}
+          usuario={usuario}
+          anchorPos={popover.anchorPos}
+          titulo={popover.titulo}
+          onClose={() => setPopover(null)}
+          onTratado={handleTratado}
+        />
+      )}
     </div>
   )
 }
